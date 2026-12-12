@@ -398,18 +398,17 @@ function split(src) {
 // (the recursion depth is the number of lists, nested ones included).
 function braceWords(w, out = []) {
   if ((w.match(/\{/g) || []).length > 24) return null;
-  const re = /\{([^{}]*)\}/g; let m;
-  while ((m = re.exec(w))) {
-    const r = /^([A-Za-z]|-?\d+)\.\.([A-Za-z]|-?\d+)(\.\.-?\d+)?$/.exec(m[1]);
-    let alts = null;
-    if (m[1].includes(',')) alts = m[1].split(',');
-    else if (r && /\d/.test(r[1] + r[2])) alts = ['0'];
-    else if (r) { const [a, b] = [r[1].charCodeAt(0), r[2].charCodeAt(0)].sort((x, y) => x - y); alts = []; for (let c = a; c <= b; c++) alts.push(String.fromCharCode(c)); }
-    if (!alts) continue; // {} or {x}: plain text
-    for (const a of alts) if (!braceWords(w.slice(0, m.index) + a + w.slice(m.index + m[0].length), out) || out.length > 1024) return null;
-    return out;
-  }
-  out.push(w); return out;
+  const m = /\{([^{}]*)\}/.exec(w);
+  if (!m) { out.push(w.replace(/\u0001/g, '{').replace(/\u0002/g, '}')); return out; }
+  const r = /^([A-Za-z]|-?\d+)\.\.([A-Za-z]|-?\d+)(\.\.-?\d+)?$/.exec(m[1]);
+  let alts = null;
+  if (m[1].includes(',')) alts = m[1].split(',');
+  else if (r && /\d/.test(r[1] + r[2])) alts = ['0'];
+  else if (r) { const [a, b] = [r[1].charCodeAt(0), r[2].charCodeAt(0)].sort((x, y) => x - y); alts = []; for (let c = a; c <= b; c++) alts.push(String.fromCharCode(c)); }
+  // {} or {x} is plain text: mark it so an outer list around it ({i,{x}}) is still found
+  if (!alts) return braceWords(`${w.slice(0, m.index)}\u0001${m[1]}\u0002${w.slice(m.index + m[0].length)}`, out);
+  for (const a of alts) if (!braceWords(w.slice(0, m.index) + a + w.slice(m.index + m[0].length), out) || out.length > 1024) return null;
+  return out;
 }
 
 // ---------- the guard ----------
@@ -965,6 +964,8 @@ function makeGuard(cwd) {
     if ([abs, real(abs), link].some((x) => CFG_NAMES.includes(path.basename(x).toLowerCase()))) askConfig(`Editing ${p}`);
   }
   function checkConfigCommand(src) { // Bash: does the text name a config target, and can the command write anything?
+    // some checks below grow faster than the length; a slow hook times out and lets everything through
+    if (src.length > 16000) { askConfig('A command over 16,000 characters (too long to check)'); return; }
     const scan = shellScan(src);
     const norm = src.replace(/['"\\]/g, '');
     // `count(*)`: unquoted it is a bash syntax error, quoted it is plain text, and as a find/rsync pattern it only
@@ -998,7 +999,7 @@ function makeGuard(cwd) {
     // sed runs a shell with the e command or the e flag of s///; gh alias/extension run programs; crontab installs a schedule
     // an e after an address character (1e, /a/e, /a/Ie, $e, !e, ;e, {e) or at the start of a script: may be the e command
     // GNU sed takes any character but backslash and newline as the s delimiter, letters included (sxaxbxe)
-    const sedExec = (s) => s.some((a) => /(^|[\d$/!}IM;{\s,])e/.test(a) || /(^|[;\n{])[^;\n{]*?s([^\\\n])(?:\\.|(?!\2)[^\\])*\2(?:\\.|(?!\2)[^\\])*\2[a-zA-Z\d]*e/.test(a));
+    const sedExec = (s) => s.some((a) => /(^|[\d$/!}IM;{\s,])e/.test(a) || /(^|[;\n{])[^;\n{]*?s([^\\\n])(?:\\.|(?!\2)[^\\])*\2(?:\\.|(?!\2)[^\\])*\2[gpiImMw\d]*e/.test(a));
     const noCode = (s) => {
       const c = cmd0(s);
       if (!c || s.every((x) => KEYWORDS.test(x) || /^[A-Za-z_]\w*=/.test(x))) return true;
@@ -1026,7 +1027,8 @@ function makeGuard(cwd) {
       if (cmd0(s) !== 'sed' || !sedExec(s)) return ws;
       // the fields of each s command, read left to right like sed does, plus the words cut at each possible delimiter
       const fields = [...w.matchAll(/s([^\\\n])((?:\\.|(?!\1)[^\\])*)\1((?:\\.|(?!\1)[^\\])*)\1/g)].flatMap((m) => words(`${m[2]} ${m[3]}`.replace(/\\(.)/g, '$1').replace(/['"\\]/g, ' ')));
-      const delims = new Set([...w.matchAll(/s([^\\\n])/g)].map((m) => m[1])); // each one alone: "." must not cut nine-lives.j*
+      // each one alone ("." must not cut nine-lives.j*); ASCII only, so at most 94 extra passes
+      const delims = new Set([...w.matchAll(/s([!-[\]-~])/g)].map((m) => m[1]));
       return ws.concat(fields, ...[...delims].map((d) => ws.flatMap((x) => x.split(d))));
     };
     const globHit = parts.some((p) => p.outs.some((w, k) => p.outs.g[k] && globTok(w)) || p.segs.some((s) => s.some((w, k) => counts(s, k) && inner(cronless(s, w), s).some(globTok))))
@@ -1042,9 +1044,23 @@ function makeGuard(cwd) {
     // "lives" + "json" in any order also catches names built from pieces (${a}e-lives.json, nin{e}-lives.json, $(echo ne)-lives.json).
     // A name like nine-lives.log or nine-lives-notes.md before a space or the end is not a config name, so it does not count.
     // brace lists build words the text does not show (.nine-l{i,}ves.js{o,}n, ~/.c{l,}aude): their expansions count too (#13)
-    // quoted braces stay plain text in bash (JSON payloads), so they are taken out first
-    const bareBraces = words(src.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (q) => q.replace(/[{},]/g, '_')).replace(/['"\\]/g, ''));
-    const bx = bareBraces.flatMap((w) => (/\{[^{}]*(,|\.\.)[^{}]*\}/.test(w) ? braceWords(w) || ['.nine-lives.json'] : []));
+    // braces in single quotes stay plain text in bash (JSON payloads): they are taken out first, from the code without
+    // comments and heredoc bodies, only when the scan is sure and there is no $'..' (where \' does not end it).
+    // In all 4096 words at most.
+    const bx = []; let q = null; let bsrc = '';
+    const sq = scan.ok && !scan.code.includes("$'");
+    for (let i = 0, s = sq ? scan.code : src; i < s.length; i++) {
+      const c = s[i];
+      if (sq && q === "'") { if (c === "'") q = null; bsrc += '{},'.includes(c) ? '_' : c; continue; }
+      if (sq && c === '\\') { bsrc += s.slice(i, i + 2); i++; continue; }
+      if (sq && (q === '"' ? c === '"' : c === "'" || c === '"')) q = q ? null : c;
+      bsrc += c;
+    }
+    for (const w of words(bsrc.replace(/['"\\]/g, ''))) {
+      if (!w.includes('{') || !/,|\.\./.test(w)) continue;
+      const e = braceWords(w);
+      if (!e || bx.push(...e) > 4096) { bx.push('.nine-lives.json'); break; }
+    }
     const livesText = [norm, ...bx].join(' ').replace(/lives[\w-]*\.(?!j)[a-z0-9]{1,5}(?=$|[\s;|&<>])/gi, '');
     const livesHit = /lives/i.test(livesText) && /json/i.test(livesText);
     const forget = /guard\.js\W+config\W+forget/.test(norm);
@@ -1080,8 +1096,10 @@ function makeGuard(cwd) {
       if (s.every((x) => /^[A-Za-z_]\w*=/.test(x))) return s.every((x) => !RISKY_VAR.test(x.split('=')[0]));
       if (s.slice(1).some((a) => a.includes('$'))) return DOLLAR_OK.has(s[0]);
       // rg runs programs with --pre (#13), --hostname-bin and -z/--search-zip (decompressors from PATH)
-      if (s[0] === 'rg' && s.some((a) => /^--(pre|hostname-bin|search-zip)|^-[a-zA-Z]*z/.test(a))) return false;
-      if (s[0] === 'sort' && s.some((a) => /^--[oc]|^-[a-zA-Z]*o/.test(a))) return false;
+      if (s[0] === 'rg' && s.some((a) => /^--(pre|hostname-bin|search-zip)|^-[^-]*z/.test(a))) return false;
+      // sort -T writes temp files into a folder; a glob can expand to an option (a file named -o) or to two files for uniq
+      if (s[0] === 'sort' && s.some((a) => /^--[oct]|^-[^-]*[oT]/.test(a))) return false;
+      if (/^(rg|sort|uniq)$/.test(s[0]) && s.g && s.g.some(Boolean)) return false;
       if (s[0] === 'uniq') { // a second file name is the output; after -- every word is a file name
         const dd = s.indexOf('--'); const files = (dd < 0 ? s.slice(1) : s.slice(1, dd)).filter((a) => a === '-' || !a.startsWith('-'));
         if (files.length + (dd < 0 ? 0 : s.length - dd - 1) > 1) return false;
