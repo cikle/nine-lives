@@ -4,9 +4,9 @@
 
 nine-lives is a Claude Code plugin: a `PreToolUse` hook that stops dangerous commands before they run, plus a skill that teaches the safe git workflow. One Node file, no dependencies.
 
-- **What it blocks:** force-push, commits that contain keys or tokens, printing `.env` and key files, `rm -rf` outside the project, `git reset --hard` and `git clean` on unsaved work. It asks before a database is dropped.
+- **What it blocks:** force-push, commits that contain keys or tokens, printing `.env` and key files, `rm -rf` outside the project, `git reset --hard` and `git clean`, which delete unsaved work. It asks before a database is dropped.
 - **What Claude gets instead:** the safe way in the same message (a branch and a pull request, `--force-with-lease`, `git stash`), so it changes its plan without asking you.
-- **How to turn a rule off:** every message ends with the one config line that makes that rule only warn, for example `{"rules":{"force-push":"warn"}}`.
+- **How to turn a rule off:** every message ends with the config line that makes that rule only warn, for example `{"rules":{"force-push":"warn"}}`.
 
 ## Install
 

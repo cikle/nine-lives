@@ -394,8 +394,10 @@ function split(src) {
 }
 
 // bash brace expansion of one word: a{b,c}d -> [abd, acd]; a letter range {a..z} lists its letters, a number range
-// gives one digit (digits never spell a config name). null when it grows past 1024 words.
+// gives one digit (digits never spell a config name). null when it grows past 1024 words or has over 24 braces
+// (the recursion depth is the number of lists, nested ones included).
 function braceWords(w, out = []) {
+  if ((w.match(/\{/g) || []).length > 24) return null;
   const re = /\{([^{}]*)\}/g; let m;
   while ((m = re.exec(w))) {
     const r = /^([A-Za-z]|-?\d+)\.\.([A-Za-z]|-?\d+)(\.\.-?\d+)?$/.exec(m[1]);
@@ -995,7 +997,8 @@ function makeGuard(cwd) {
     const cmd0 = (s) => s.find((x) => !KEYWORDS.test(x)) || ''; // "do printf x" -> printf
     // sed runs a shell with the e command or the e flag of s///; gh alias/extension run programs; crontab installs a schedule
     // an e after an address character (1e, /a/e, /a/Ie, $e, !e, ;e, {e) or at the start of a script: may be the e command
-    const sedExec = (s) => s.some((a) => /(^|[\d$/!}IM;{\s,])e/.test(a) || /(^|[;\n{])[^;\n{]*?s([^\w\s\\])(?:\\.|(?!\2)[^\\])*\2(?:\\.|(?!\2)[^\\])*\2[a-zA-Z\d]*e/.test(a));
+    // GNU sed takes any character but backslash and newline as the s delimiter, letters included (sxaxbxe)
+    const sedExec = (s) => s.some((a) => /(^|[\d$/!}IM;{\s,])e/.test(a) || /(^|[;\n{])[^;\n{]*?s([^\\\n])(?:\\.|(?!\2)[^\\])*\2(?:\\.|(?!\2)[^\\])*\2[a-zA-Z\d]*e/.test(a));
     const noCode = (s) => {
       const c = cmd0(s);
       if (!c || s.every((x) => KEYWORDS.test(x) || /^[A-Za-z_]\w*=/.test(x))) return true;
@@ -1016,10 +1019,15 @@ function makeGuard(cwd) {
     // crontab lines start with 5 time fields (* * * * *); in echo/printf text for crontab they are not globs
     const cronless = (s, w) => (cronInstall && /^(echo|printf)$/.test(cmd0(s)) ? w.replace(/^\s*(?:[*\d][*\d,/-]*\s+){5}/, '') : w);
     // the words inside a quoted code string: x=, quotes and backslashes off ("glob('nine-lives.j*')" -> nine-lives.j*)
-    // for a sed that runs commands, also cut at the s delimiter and flags: s/a/echo x > nine-lives.j*/e (#17)
+    // for a sed that runs commands, also cut at every character that may be an s delimiter: s/a/echo x > nine-lives.j*/e,
+    // s~a~..~e, sxaxx..xe (#17)
     const inner = (w, s) => {
       const ws = words(w.replace(/^[A-Za-z_]\w*=/, '').replace(/['"\\]/g, ' '));
-      return cmd0(s) === 'sed' && sedExec(s) ? ws.concat(ws.flatMap((x) => x.split(/[^\w.*?[\]{}~-]+/))) : ws;
+      if (cmd0(s) !== 'sed' || !sedExec(s)) return ws;
+      // the fields of each s command, read left to right like sed does, plus the words cut at each possible delimiter
+      const fields = [...w.matchAll(/s([^\\\n])((?:\\.|(?!\1)[^\\])*)\1((?:\\.|(?!\1)[^\\])*)\1/g)].flatMap((m) => words(`${m[2]} ${m[3]}`.replace(/\\(.)/g, '$1').replace(/['"\\]/g, ' ')));
+      const delims = new Set([...w.matchAll(/s([^\\\n])/g)].map((m) => m[1])); // each one alone: "." must not cut nine-lives.j*
+      return ws.concat(fields, ...[...delims].map((d) => ws.flatMap((x) => x.split(d))));
     };
     const globHit = parts.some((p) => p.outs.some((w, k) => p.outs.g[k] && globTok(w)) || p.segs.some((s) => s.some((w, k) => counts(s, k) && inner(cronless(s, w), s).some(globTok))))
       || (scan.ok && runsCode && scan.bodies.some((b) => words(b.text.replace(/['"\\]/g, ' ')).some(globTok)));
@@ -1034,7 +1042,9 @@ function makeGuard(cwd) {
     // "lives" + "json" in any order also catches names built from pieces (${a}e-lives.json, nin{e}-lives.json, $(echo ne)-lives.json).
     // A name like nine-lives.log or nine-lives-notes.md before a space or the end is not a config name, so it does not count.
     // brace lists build words the text does not show (.nine-l{i,}ves.js{o,}n, ~/.c{l,}aude): their expansions count too (#13)
-    const bx = toks.flatMap((w) => (/\{[^{}]*(,|\.\.)[^{}]*\}/.test(w) ? braceWords(w) || ['.nine-lives.json'] : []));
+    // quoted braces stay plain text in bash (JSON payloads), so they are taken out first
+    const bareBraces = words(src.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (q) => q.replace(/[{},]/g, '_')).replace(/['"\\]/g, ''));
+    const bx = bareBraces.flatMap((w) => (/\{[^{}]*(,|\.\.)[^{}]*\}/.test(w) ? braceWords(w) || ['.nine-lives.json'] : []));
     const livesText = [norm, ...bx].join(' ').replace(/lives[\w-]*\.(?!j)[a-z0-9]{1,5}(?=$|[\s;|&<>])/gi, '');
     const livesHit = /lives/i.test(livesText) && /json/i.test(livesText);
     const forget = /guard\.js\W+config\W+forget/.test(norm);
@@ -1069,9 +1079,13 @@ function makeGuard(cwd) {
     const roSeg = (s) => {
       if (s.every((x) => /^[A-Za-z_]\w*=/.test(x))) return s.every((x) => !RISKY_VAR.test(x.split('=')[0]));
       if (s.slice(1).some((a) => a.includes('$'))) return DOLLAR_OK.has(s[0]);
-      if (s[0] === 'rg' && s.some((a) => a.startsWith('--pre'))) return false; // runs a program on every file (#13)
+      // rg runs programs with --pre (#13), --hostname-bin and -z/--search-zip (decompressors from PATH)
+      if (s[0] === 'rg' && s.some((a) => /^--(pre|hostname-bin|search-zip)|^-[a-zA-Z]*z/.test(a))) return false;
       if (s[0] === 'sort' && s.some((a) => /^--[oc]|^-[a-zA-Z]*o/.test(a))) return false;
-      if (s[0] === 'uniq' && s.slice(1).filter((a) => a === '-' || !a.startsWith('-')).length > 1) return false;
+      if (s[0] === 'uniq') { // a second file name is the output; after -- every word is a file name
+        const dd = s.indexOf('--'); const files = (dd < 0 ? s.slice(1) : s.slice(1, dd)).filter((a) => a === '-' || !a.startsWith('-'));
+        if (files.length + (dd < 0 ? 0 : s.length - dd - 1) > 1) return false;
+      }
       return READONLY.has(s[0]) || (s[0] === 'git' && gitRo(s)) || (s[0] === 'gh' && ghRo(s)) || (s[0] === 'find' && findRo(s));
     };
     // an output redirect is fine when it is a plain path that is not a config target, from every folder a cd reached

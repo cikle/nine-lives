@@ -1,6 +1,6 @@
 ---
 name: nine-lives-workflow
-description: Prevents force-pushes to shared branches, secrets in commits and chat, and destructive deletes (rm -rf, git reset --hard, git clean). Safe git and secrets workflow for any session that commits, pushes, merges or edits config. Use it whenever you are about to run git commit, git push, open or merge a pull request, delete files, or touch .env, keys or tokens. Explains each rule in plain words.
+description: Avoids force-pushes to shared branches, secrets in commits and chat, and destructive deletes (rm -rf, git reset --hard, git clean) by giving the safe step first. Safe git and secrets workflow for any session that commits, pushes, merges or edits config. Use it whenever you are about to run git commit, git push, open or merge a pull request, delete files, or touch .env, keys or tokens. Explains each rule in plain words.
 ---
 
 # Nine lives

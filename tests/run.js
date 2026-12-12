@@ -721,10 +721,19 @@ const ASK_19 = [
   'cp x ~/.c{l,}aude/hooks/h.sh', 'cp x nin{e..e}-l{i,}ves.json', 'cp x {.,x}nine-l{a,b,c,d,e,f,g,h,i}ves{1,2,3,4,5,6,7,8,9}.{a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z}{j,k}son',
   // #17: a glob in the replacement of sed s///e
   "echo a | sed 's/a/echo x > nine-lives.j*/e'", "echo a | sed 's/a/echo x > nine-lives.j*/ge'", "echo a | sed 's#a#echo x > nine-lives.j*#e'",
-  "echo a | sed 's,a,echo x > nine-lives.j*,e'", "echo a | sed 's|a|echo x>nine-lives.j*|e'", "echo a | sed -e 's/a/echo x > .cl*\\/settings.json/e'"];
+  "echo a | sed 's,a,echo x > nine-lives.j*,e'", "echo a | sed 's|a|echo x>nine-lives.j*|e'", "echo a | sed -e 's/a/echo x > .cl*\\/settings.json/e'",
+  // review of #19: uniq after --, more rg program options, sed delimiters that look like word characters
+  'uniq -- -x .nine-lives.json', 'uniq -- -x ~/.claude/settings.json', 'rg --hostname-bin=/tmp/x --hyperlink-format=default p .nine-lives.json',
+  'rg -z p .nine-lives.json', 'rg --search-zip p ~/.claude/settings.json', "echo a | sed 's~a~cp /tmp/p .nine-lives.j*~e'",
+  "echo a | sed 'sxaxcp /tmp/p .nine-lives.j*xe'", "echo a | sed 's-a-cp /tmp/p .nine\\-lives.j*-e'", "echo a | sed 's.a.cp /tmp/p nine-lives?json.e'",
+  // over 24 braces: cannot be expanded cheaply, so it counts as a config name
+  'cp x ' + '{a,b}'.repeat(30) + '.nine-l{i,}ves.js{o,}n'];
 ASK_19.forEach((cmd) => check(`config-edit #19 still asks: ${cmd.slice(0, 70)}`, cc(cmd).d === 'ask', cc(cmd).d));
 check('config-edit #19: number ranges and plain JSON braces do not ask', ['echo {1..300}{1..300} > /tmp/x.json', `curl -s -d '{"a":1,"b":[2,3]}' https://e/x.json | tr -d ' '`,
-  'git log --oneline -3 -- nine-lives.json'].every((cmd) => cc(cmd).d === 'allow'));
+  'git log --oneline -3 -- nine-lives.json', `curl -d '${'[{"a":1,"b":2},'.repeat(12)}{}]' https://e/x.json`].every((cmd) => cc(cmd).d === 'allow'));
+let BIG = '';
+check('config-edit #19: 12k brace lists neither crash nor drop the force-push block', (() => {
+  clear(); const r = run('bash', { tool_name: 'Bash', tool_input: { command: 'git push --force origin main; echo ' + '{,}'.repeat(12000) } }, R.feat, { NINE_LIVES_PRESET: '' }); BIG = `${r.d} ${String(r.reason).slice(0, 120)}`; return r.d === 'deny' && r.reason.includes('force-push'); })(), BIG);
 // the level: only the user file sets it (ask | warn | deny); project files and NINE_LIVES_OFF=all do not
 const lvl = (v, file) => { clear(); put(UCFG, { preset: 'relaxed', off: ['all'] }); if (file) put(file, { rules: { 'config-edit': v } }); return edit(CFG); };
 check('config-edit: user file "warn" turns the ask into a note', (() => { const r = lvl('warn', UCFG); return r.d === 'allow' && r.ctx.includes('[config-edit]'); })());
