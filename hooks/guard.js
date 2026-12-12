@@ -1010,8 +1010,8 @@ function makeGuard(cwd) {
       if (c === 'sort') return !s.some((a) => a.startsWith('--compress-prog')); // runs a program
       return true;
     };
-    const parts = []; // split() of the command and of every $(...) in it
-    const collect = (s, depth) => { if (depth > 5) return; const p = split(s); parts.push(p); p.subs.forEach((x) => collect(x, depth + 1)); };
+    const parts = []; const srcs = []; // split() of the command and of every $(...) in it, and their text
+    const collect = (s, depth) => { if (depth > 5) { srcs.push(null); return; } const p = split(s); parts.push(p); srcs.push(s); p.subs.forEach((x) => collect(x, depth + 1)); };
     collect(scan.ok ? scan.code : src, 0);
     const allSegs = parts.flatMap((p) => p.segs);
     const runsCode = !scan.ok || !allSegs.every(noCode);
@@ -1044,23 +1044,41 @@ function makeGuard(cwd) {
     // "lives" + "json" in any order also catches names built from pieces (${a}e-lives.json, nin{e}-lives.json, $(echo ne)-lives.json).
     // A name like nine-lives.log or nine-lives-notes.md before a space or the end is not a config name, so it does not count.
     // brace lists build words the text does not show (.nine-l{i,}ves.js{o,}n, ~/.c{l,}aude): their expansions count too (#13)
-    // braces in single quotes stay plain text in bash (JSON payloads): they are taken out first, from the code without
-    // comments and heredoc bodies, only when the scan is sure and there is no $'..' (where \' does not end it).
-    // In all 4096 words at most.
-    const bx = []; let q = null; let bsrc = '';
-    const sq = scan.ok && !scan.code.includes("$'");
-    for (let i = 0, s = sq ? scan.code : src; i < s.length; i++) {
-      const c = s[i];
-      if (sq && q === "'") { if (c === "'") q = null; bsrc += '{},'.includes(c) ? '_' : c; continue; }
-      if (sq && c === '\\') { bsrc += s.slice(i, i + 2); i++; continue; }
-      if (sq && (q === '"' ? c === '"' : c === "'" || c === '"')) q = q ? null : c;
-      bsrc += c;
-    }
-    for (const w of words(bsrc.replace(/['"\\]/g, ''))) {
-      if (!w.includes('{') || !/,|\.\./.test(w)) continue;
-      const e = braceWords(w);
-      if (!e || bx.push(...e) > 4096) { bx.push('.nine-lives.json'); break; }
-    }
+    // Quoted braces are plain text in bash (JSON payloads) and are taken out first; each $(..) and `..` is read on its
+    // own (srcs). null = not sure: an unquoted list holds a quote, escape, $ or word break before its first }, or there
+    // are over 256 lists. Not sure, or over 4096 words in all, counts as a config name.
+    const braceSrc = (s) => {
+      let out = ''; let q = null; let n = 0;
+      for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (q === "'" || q === "$'") {
+          if (q === "$'" && c === '\\') { i++; continue; } // in $'..' a \' does not end it
+          if (c === "'") q = null; else out += '{},'.includes(c) ? '_' : c;
+          continue;
+        }
+        if (c === '\\') { out += s.slice(i, i + 2); i++; continue; }
+        if (c === '`') { const j = s.indexOf('`', i + 1); i = j < 0 ? s.length : j; out += ' '; continue; }
+        if (c === '$' && s[i + 1] === '(') { // same paren count as split()
+          let d = 1; let j = i + 2;
+          while (j < s.length && d > 0) { if (s[j] === '(') d++; else if (s[j] === ')') d--; j++; }
+          i = j - 1; out += ' '; continue;
+        }
+        if (q === '"') { if (c === '"') q = null; else out += '{},'.includes(c) ? '_' : c; continue; }
+        if (c === '$' && s[i + 1] === "'") { q = "$'"; i++; continue; }
+        if (c === "'" || c === '"') { q = c; continue; }
+        // not ${x} and not a { cmd; } group: a list cannot start with a word break
+        if (c === '{' && s[i - 1] !== '$' && /\S/.test(s[i + 1] || ' ')) {
+          if (++n > 256) return null;
+          const e = s.indexOf('}', i); const body = s.slice(i + 1, e < 0 ? s.length : e);
+          if (/,|\.\./.test(body) && /[\\"'$`\s;|&<>()]/.test(body)) return null;
+        }
+        out += c;
+      }
+      return out;
+    };
+    const bx = [];
+    const bxAdd = (ws) => ws.every((w) => { if (!w.includes('{') || !/,|\.\./.test(w)) return true; const e = braceWords(w); return !!e && bx.push(...e) <= 4096; });
+    if (!srcs.every((s) => { if (s === null) return false; const b = scan.ok ? braceSrc(s) : (s.includes('{') && /,|\.\./.test(s) ? null : ''); return b !== null && bxAdd(words(b.replace(/\\/g, ''))); })) bx.push('.nine-lives.json');
     const livesText = [norm, ...bx].join(' ').replace(/lives[\w-]*\.(?!j)[a-z0-9]{1,5}(?=$|[\s;|&<>])/gi, '');
     const livesHit = /lives/i.test(livesText) && /json/i.test(livesText);
     const forget = /guard\.js\W+config\W+forget/.test(norm);

@@ -735,7 +735,12 @@ const ASK_19 = [
   'tee .nine-l{i,{x}}ves.json < /tmp/p', 'tee .nine-l{i,{}}ves.json < /tmp/p', 'tee .nine-l{i,${x}}ves.json < /tmp/p',
   "echo \\'; tee .nine-l{i,}ves.js{o,}n < /tmp/p; echo \\'", "true # don't\ntee .nine-l{i,}ves.js{o,}n < /tmp/p # '",
   `echo "it's"; tee .nine-l{i,}ves.js{o,}n < /tmp/p; echo "'"`, `echo $'\\''; tee .nine-l{i,}ves.js{o,}n < /tmp/p; echo "'"`,
-  'echo ' + '{a,b}{c,d}{e,f}{g,h}{i,j} '.repeat(200), 'ls ' + 'x'.repeat(16001)];
+  'echo ' + '{a,b}{c,d}{e,f}{g,h}{i,j} '.repeat(200), 'ls ' + 'x'.repeat(16001),
+  // third review of #19: a list item with an escape, a quote, $( ) or a word break that bash keeps in the item
+  'tee .nine-l{i,\\ }ves.json < /tmp/p', 'tee .nine-l{i,"a b"}ves.json < /tmp/p', 'tee .nine-l{i,$(echo x)}ves.json < /tmp/p',
+  'tee .nine-l{i,\\}}ves.json < /tmp/p', 'tee .nine-l{"i,",i}ves.json < /tmp/p', 'tee .nine-l{i,`echo x`}ves.json < /tmp/p',
+  "tee ~/.c{l,'a b'}aude/settings.json < /tmp/p", 'echo "$(tee .nine-l{i,}ves.js{o,}n < /tmp/p)"', 'echo `tee .nine-l{i,}ves.js{o,}n < /tmp/p`',
+  "tee .nine-l{i,$'\\''}ves.json < /tmp/p"];
 ASK_19.forEach((cmd) => check(`config-edit #19 still asks: ${cmd.slice(0, 70)}`, cc(cmd).d === 'ask', cc(cmd).d));
 check('config-edit #19: number ranges and plain JSON braces do not ask', ['echo {1..300}{1..300} > /tmp/x.json', `curl -s -d '{"a":1,"b":[2,3]}' https://e/x.json | tr -d ' '`,
   'git log --oneline -3 -- nine-lives.json', `curl -d '${'[{"a":1,"b":2},'.repeat(12)}{}]' https://e/x.json`].every((cmd) => cc(cmd).d === 'allow'));
