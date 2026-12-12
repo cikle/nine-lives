@@ -699,6 +699,70 @@ const ASK_15 = [`cd /srv/recon/.claude && python3 -c "\nimport json;p='settings.
   "printf '1e echo x > nine-lives.j*\\n' > /tmp/s.sed; sed -f /tmp/s.sed /tmp/x", "sed -f /dev/stdin /tmp/x <<'EOF'\n1e echo x > nine-lives.j*\nEOF",
   "sed --file=/dev/stdin /tmp/x <<'EOF'\n1e echo x > nine-lives.j*\nEOF", "cat > /tmp/s.sed <<'EOF'\n1e echo x > nine-lives.j*\nEOF\nsed -nf /tmp/s.sed /tmp/x"];
 ASK_15.forEach((cmd) => check(`config-edit #15 still asks: ${cmd.slice(0, 70)}`, cc(cmd).d === 'ask', cc(cmd).d));
+// nine-lives#19: read-only commands that warned in Recon's session on 12 Dec (bypass mode), plus close relatives
+const READ_19 = [
+  `cd /srv/recon/projects/clove && ls ops | head -80 | tr '\\n' ' '; echo; ls services services/* -d | tr '\\n' ' '; echo; grep -il "backtest\\|paper\\|promot" docs/*.md 2>/dev/null | head; ls docs | head -30 | tr '\\n' ' '`,
+  'cd /srv/recon/projects/nine-lives/repo && git diff --stat; git show origin/main:.claude-plugin/plugin.json; git log origin/main --oneline -6; git show origin/main:README.md | head -60; git show origin/main:skills/nine-lives/SKILL.md | head -8; gh release list -L 3',
+  "head -15 scripts/agent-after.sh | grep -v '^$'",
+  'ls src/* | sort | uniq -c | sort -rn | nl', 'ls src/* | sort -u', 'basename x/nine-lives.json; dirname x/nine-lives.json', 'ls src/*; true',
+  'gh release view v1 -R a/nine-lives --json tagName', 'gh run list -R a/nine-lives --json status', 'gh run view 1 -R a/nine-lives --log | tail',
+  'gh workflow list -R a/nine-lives --json name', 'gh label list -R a/nine-lives --json name', 'gh search issues nine-lives --json title',
+  'rg -n x ~/.claude/nine-lives.json', 'ls src/* | tr a-z A-Z', 'f=x; ls src/* | tr $f y'];
+READ_19.forEach((cmd) => check(`config-edit #19 allows: ${cmd.slice(0, 70)}`, cc(cmd).d === 'allow', cc(cmd).reason.slice(0, 80)));
+const ASK_19 = [
+  // the new read-only commands keep their writing shapes out
+  'ls src/* | sort -o .nine-lives.json', 'ls src/* | sort --output=.nine-lives.json', 'ls src/* | sort -ro .nine-lives.json',
+  `ls src/* | sort -S 1 --compress-program=x`, 'ls src/* | uniq - .nine-lives.json', 'cat x | uniq in ~/.claude/settings.json', 'f=x; ls src/* | sort $f',
+  'gh release download v1 -R a/nine-lives -p "*.json"', 'gh run download 1 -D ~/.claude/plugins/x', 'git log --ou=.nine-lives.json', 'git log --o=.nine-lives.json', 'git log --oneline --output=.nine-lives.json', 'gh release view v1 -R a/nine-lives --json a -w',
+  'gh __proto__ x -R a/nine-lives --json', 'gh repo clone a/nine-lives .claude/plugins/x',
+  // #13: rg --pre runs a program; a config name built from brace lists
+  'rg --pre rm x ~/.claude/nine-lives.json', 'rg --pre=rm x .nine-lives.json', 'rg --pre-glob "*" --pre rm x ~/.claude/settings.json',
+  'cp x .nine-l{i,}ves.js{o,}n', 'cp x ~/.claude/nine-{l,m}ives.js{o,}n', 'cp x ~/.{claude,zz}/settings.json', 'cp x nine-l{h..j}ves.json',
+  'cp x ~/.c{l,}aude/hooks/h.sh', 'cp x nin{e..e}-l{i,}ves.json', 'cp x {.,x}nine-l{a,b,c,d,e,f,g,h,i}ves{1,2,3,4,5,6,7,8,9}.{a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z}{j,k}son',
+  // #17: a glob in the replacement of sed s///e
+  "echo a | sed 's/a/echo x > nine-lives.j*/e'", "echo a | sed 's/a/echo x > nine-lives.j*/ge'", "echo a | sed 's#a#echo x > nine-lives.j*#e'",
+  "echo a | sed 's,a,echo x > nine-lives.j*,e'", "echo a | sed 's|a|echo x>nine-lives.j*|e'", "echo a | sed -e 's/a/echo x > .cl*\\/settings.json/e'",
+  // review of #19: uniq after --, more rg program options, sed delimiters that look like word characters
+  'uniq -- -x .nine-lives.json', 'uniq -- -x ~/.claude/settings.json', 'rg --hostname-bin=/tmp/x --hyperlink-format=default p .nine-lives.json',
+  'rg -z p .nine-lives.json', 'rg --search-zip p ~/.claude/settings.json', "echo a | sed 's~a~cp /tmp/p .nine-lives.j*~e'",
+  "echo a | sed 'sxaxcp /tmp/p .nine-lives.j*xe'", "echo a | sed 's-a-cp /tmp/p .nine\\-lives.j*-e'", "echo a | sed 's.a.cp /tmp/p nine-lives?json.e'",
+  // over 24 braces: cannot be expanded cheaply, so it counts as a config name
+  'cp x ' + '{a,b}'.repeat(30) + '.nine-l{i,}ves.js{o,}n',
+  // second review of #19: a glob that expands to two files or to an option, nested and escaped braces, quotes that
+  // only look like quotes, sort -T, rg short bundles, commands too long to check
+  'uniq ~/.claude/settings*.json', 'cd ~/.claude; uniq settings*.json', 'sort ~/.claude/hooks/* ', 'rg p ~/.claude/settings*',
+  'sort -T ~/.claude/hooks x', 'sort --temporary-directory=~/.claude/hooks x', 'rg -0z p .nine-lives.json',
+  'tee .nine-l{i,{x}}ves.json < /tmp/p', 'tee .nine-l{i,{}}ves.json < /tmp/p', 'tee .nine-l{i,${x}}ves.json < /tmp/p',
+  "echo \\'; tee .nine-l{i,}ves.js{o,}n < /tmp/p; echo \\'", "true # don't\ntee .nine-l{i,}ves.js{o,}n < /tmp/p # '",
+  `echo "it's"; tee .nine-l{i,}ves.js{o,}n < /tmp/p; echo "'"`, `echo $'\\''; tee .nine-l{i,}ves.js{o,}n < /tmp/p; echo "'"`,
+  'echo ' + '{a,b}{c,d}{e,f}{g,h}{i,j} '.repeat(200), 'ls ' + 'x'.repeat(16001),
+  // third review of #19: a list item with an escape, a quote, $( ) or a word break that bash keeps in the item
+  'tee .nine-l{i,\\ }ves.json < /tmp/p', 'tee .nine-l{i,"a b"}ves.json < /tmp/p', 'tee .nine-l{i,$(echo x)}ves.json < /tmp/p',
+  'tee .nine-l{i,\\}}ves.json < /tmp/p', 'tee .nine-l{"i,",i}ves.json < /tmp/p', 'tee .nine-l{i,`echo x`}ves.json < /tmp/p',
+  "tee ~/.c{l,'a b'}aude/settings.json < /tmp/p", 'echo "$(tee .nine-l{i,}ves.js{o,}n < /tmp/p)"', 'echo `tee .nine-l{i,}ves.js{o,}n < /tmp/p`',
+  "tee .nine-l{i,$'\\''}ves.json < /tmp/p",
+  // fourth review of #19: nested lists before the odd item, code strings, a ) in quotes inside $( ), sed -e joined
+  'tee .nine-l{i,{a,b},"c d"}ves.json < /tmp/p', 'cp /tmp/p ~/.c{l,{a,b},x\\ y}aude/settings.json', 'tee .nine-l{i,{x},$(true)}ves.json < /tmp/p',
+  "bash -c 'cp /tmp/p .nine-l{i,}ves.js{o,}n'", 'sh -c "cp /tmp/p ~/.c{l,}aude/settings.json"', "eval 'cp /tmp/p .nine-l{i,}ves.js{o,}n'",
+  "echo 'cp /tmp/p .nine-l{i,}ves.js{o,}n' | sh", "bash <<'EOF'\ncp /tmp/p .nine-l{i,}ves.js{o,}n\nEOF",
+  `echo $(echo ")"); tee .nine-l{i,}ves.js{o,}n < /tmp/p; echo "'"`, "echo a | sed -e 's/a/\\' -e 'cp p .nine-lives.j*/e'",
+  // fifth review of #19: a decoy s before the real s///e, control-byte delimiters, nested braces with a glob, \%..% addresses
+  "echo a | sed '#s.x./\ns.a.cp /tmp/p \\.nine-lives\\.j*.e'", "echo a | sed '/s-x-/s-a-cp /tmp/p .nine\\-lives.j*-e'",
+  "echo a | sed 's\x01a\x01cp p .nine-lives.j* \x01e'", 'cp /tmp/p .nine-l{i,{x}}ves.j*', 'cp /tmp/p .nine-l{i,{}}ves.j*', 'cp /tmp/p .nine-l{i,x\\}}ves.j*',
+  "echo a | sed '\\%a%e cp /tmp/p .nine-lives.j*'", "echo 'cp /tmp/p .nine-lives.j*' | sed '\\%c%e'",
+  // sixth review of #19: an abbreviated --compress-program
+  "printf 'cp /tmp/p .nine-l*.j*\\n' | sort --co=sh -S 1"];
+ASK_19.forEach((cmd) => check(`config-edit #19 still asks: ${cmd.slice(0, 70)}`, cc(cmd).d === 'ask', cc(cmd).d));
+check('config-edit #19: number ranges and plain JSON braces do not ask', ['echo {1..300}{1..300} > /tmp/x.json', `curl -s -d '{"a":1,"b":[2,3]}' https://e/x.json | tr -d ' '`,
+  'git log --oneline -3 -- nine-lives.json', `curl -d '${'[{"a":1,"b":2},'.repeat(8)}{}]' https://e/x.json`].every((cmd) => cc(cmd).d === 'allow'));
+check('config-edit #19: 15k of sss, quotes and brace lists are checked in under 5 s each', ['sed ' + 's'.repeat(15000), 'echo "' + '\\"'.repeat(7000),
+  'echo ' + '{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}{q,r}{s,t} '.repeat(220), "echo a | sed 's/a/x/e' " + 's一'.repeat(7000),
+  'sed ' + Array.from({ length: 4500 }, (x, i) => 's' + String.fromCharCode(0x4e00 + i)).join('') + ' a'.repeat(1500),
+  "sed 's/a/x/e' " + 'a '.repeat(7900), 'echo ' + '$('.repeat(3000) + '{a,b}', 'cp x ' + '**'.repeat(20) + 'Z', 'cp x ' + '*a'.repeat(4000)].every((cmd) => {
+  const t = Date.now(); cc(cmd); return Date.now() - t < 5000; }));
+let BIG = '';
+check('config-edit #19: 12k brace lists neither crash nor drop the force-push block', (() => {
+  clear(); const r = run('bash', { tool_name: 'Bash', tool_input: { command: 'git push --force origin main; echo ' + '{,}'.repeat(12000) } }, R.feat, { NINE_LIVES_PRESET: '' }); BIG = `${r.d} ${String(r.reason).slice(0, 120)}`; return r.d === 'deny' && r.reason.includes('force-push'); })(), BIG);
 // the level: only the user file sets it (ask | warn | deny); project files and NINE_LIVES_OFF=all do not
 const lvl = (v, file) => { clear(); put(UCFG, { preset: 'relaxed', off: ['all'] }); if (file) put(file, { rules: { 'config-edit': v } }); return edit(CFG); };
 check('config-edit: user file "warn" turns the ask into a note', (() => { const r = lvl('warn', UCFG); return r.d === 'allow' && r.ctx.includes('[config-edit]'); })());

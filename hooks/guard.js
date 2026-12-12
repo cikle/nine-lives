@@ -393,6 +393,24 @@ function split(src) {
   return { segs, subs, outs };
 }
 
+// bash brace expansion of one word: a{b,c}d -> [abd, acd]; a letter range {a..z} lists its letters, a number range
+// gives one digit (digits never spell a config name). null when it grows past 1024 words or has over 24 braces
+// (the recursion depth is the number of lists, nested ones included).
+function braceWords(w, out = []) {
+  if ((w.match(/\{/g) || []).length > 24) return null;
+  const m = /\{([^{}]*)\}/.exec(w);
+  if (!m) { out.push(w.replace(/\u0001/g, '{').replace(/\u0002/g, '}')); return out; }
+  const r = /^([A-Za-z]|-?\d+)\.\.([A-Za-z]|-?\d+)(\.\.-?\d+)?$/.exec(m[1]);
+  let alts = null;
+  if (m[1].includes(',')) alts = m[1].split(',');
+  else if (r && /\d/.test(r[1] + r[2])) alts = ['0'];
+  else if (r) { const [a, b] = [r[1].charCodeAt(0), r[2].charCodeAt(0)].sort((x, y) => x - y); alts = []; for (let c = a; c <= b; c++) alts.push(String.fromCharCode(c)); }
+  // {} or {x} is plain text: mark it so an outer list around it ({i,{x}}) is still found
+  if (!alts) return braceWords(`${w.slice(0, m.index)}\u0001${m[1]}\u0002${w.slice(m.index + m[0].length)}`, out);
+  for (const a of alts) if (!braceWords(w.slice(0, m.index) + a + w.slice(m.index + m[0].length), out) || out.length > 1024) return null;
+  return out;
+}
+
 // ---------- the guard ----------
 const READERS = new Set(['cat', 'bat', 'batcat', 'less', 'more', 'head', 'tail', 'grep', 'egrep', 'fgrep',
   'rg', 'ag', 'sed', 'awk', 'cut', 'sort', 'uniq', 'nl', 'tac', 'od', 'xxd', 'hexdump', 'strings',
@@ -932,10 +950,12 @@ function makeGuard(cwd) {
   const CFG_NAMES = ['nine-lives.json', '.nine-lives.json'];
   // settings*.json, hooks/ and plugins/ inside a .claude folder: they decide which hooks run
   const CLAUDE_CFG = /(^|\/)\.claude\/+(settings[^/]*\.json|hooks|plugins)(\/|$)/i;
+  // rg (--pre), sort (-o, --compress-program) and uniq (a second file name) are read-only only in the shapes roSeg checks
   const READONLY = new Set(['cat', 'ls', 'head', 'tail', 'wc', 'stat', 'file', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'diff', 'jq', 'test', '[',
-    'echo', 'pwd', 'cd', 'cut']);
+    'echo', 'pwd', 'cd', 'cut', 'tr', 'sort', 'uniq', 'nl', 'basename', 'dirname', 'true', 'false']);
   // these have no option that writes a file or runs a program, so a $x argument cannot turn them into a writer
-  const DOLLAR_OK = new Set(['cat', 'ls', 'head', 'tail', 'wc', 'stat', 'file', 'grep', 'egrep', 'fgrep', 'diff', 'jq', 'test', '[', 'echo', 'pwd', 'cut']);
+  const DOLLAR_OK = new Set(['cat', 'ls', 'head', 'tail', 'wc', 'stat', 'file', 'grep', 'egrep', 'fgrep', 'diff', 'jq', 'test', '[', 'echo', 'pwd', 'cut',
+    'tr', 'nl', 'basename', 'dirname', 'true', 'false']);
   function checkConfigFile(p) { // Edit / Write tools
     if (typeof p !== 'string' || !p) return;
     const abs = path.resolve(cwd, p);
@@ -944,6 +964,8 @@ function makeGuard(cwd) {
     if ([abs, real(abs), link].some((x) => CFG_NAMES.includes(path.basename(x).toLowerCase()))) askConfig(`Editing ${p}`);
   }
   function checkConfigCommand(src) { // Bash: does the text name a config target, and can the command write anything?
+    // some checks below grow faster than the length; a slow hook times out and lets everything through
+    if (src.length > 16000) { askConfig('A command over 16,000 characters (too long to check)'); return; }
     const scan = shellScan(src);
     const norm = src.replace(/['"\\]/g, '');
     // `count(*)`: unquoted it is a bash syntax error, quoted it is plain text, and as a find/rsync pattern it only
@@ -953,6 +975,7 @@ function makeGuard(cwd) {
     // A glob that can match a config name counts, wherever it points: as a shell glob or as a find -name / rsync
     // pattern, and its folder can be a symlink made earlier in the same command (no folder-based exemption).
     const globCan = (g, names) => {
+      if ((g.match(/\*/g) || []).length > 8) return true; // each * is a .* and many of them backtrack for minutes
       try { const re = new RegExp('^' + globRe(g.replace(/\[[^\]]*\]/g, '?'), false) + '$', 'i'); return names.some((n) => re.test(n)); } catch (e) { return true; }
     };
     // braces alone ({} in find -exec, JSON) are not a glob, as before; with a glob, a brace list counts like "*".
@@ -976,17 +999,23 @@ function makeGuard(cwd) {
     const cmd0 = (s) => s.find((x) => !KEYWORDS.test(x)) || ''; // "do printf x" -> printf
     // sed runs a shell with the e command or the e flag of s///; gh alias/extension run programs; crontab installs a schedule
     // an e after an address character (1e, /a/e, /a/Ie, $e, !e, ;e, {e) or at the start of a script: may be the e command
-    const sedExec = (s) => s.some((a) => /(^|[\d$/!}IM;{\s,])e/.test(a) || /(^|[;\n{])[^;\n{]*?s([^\w\s\\])(?:\\.|(?!\2)[^\\])*\2(?:\\.|(?!\2)[^\\])*\2[a-zA-Z\d]*e/.test(a));
-    const noCode = (s) => {
+    // GNU sed takes any single-byte character but backslash and newline as the s delimiter, letters and control bytes
+    // included (sxaxbxe); a \cREGEXc address can end in any character, so one with an e anywhere counts as running.
+    // Both checks run once per segment (memo): they are called for every word.
+    const memo = (f) => { const m = new Map(); return (s) => { if (!m.has(s)) m.set(s, f(s)); return m.get(s); }; };
+    const SED_D = '[\\x01-\\x09\\x0b-\\x5b\\x5d-\\x7f]';
+    const SED_S = new RegExp(`(^|[;\\n{])[^;\\n{]*?s(${SED_D})(?:\\\\.|(?!\\2)[^\\\\])*\\2(?:\\\\.|(?!\\2)[^\\\\])*\\2[gpiImMw\\d]*e`);
+    const sedExec = memo((s) => s.some((a) => /(^|[\d$/!}IM;{\s,])e/.test(a) || (/(^|[;\n{,!\s])\\[^\n]/.test(a) && a.includes('e')) || SED_S.test(a)));
+    const noCode = memo((s) => {
       const c = cmd0(s);
       if (!c || s.every((x) => KEYWORDS.test(x) || /^[A-Za-z_]\w*=/.test(x))) return true;
       if (!NO_CODE.has(c)) return false;
       if (c === 'sed') return !sedExec(s) && !s.some((a) => /^-[a-zA-Z]*f|^--file/.test(a)); // -f: the script (and its e) is elsewhere
       if (c === 'gh') return !/^(alias|extension|ext)$/.test(s[s.indexOf(c) + 1] || '');
       if (c === 'crontab') { const a = s.slice(s.indexOf(c) + 1); return a.length > 0 && a.every((x) => x === '-l'); } // only lists; bare crontab reads stdin
-      if (c === 'sort') return !s.some((a) => a.startsWith('--compress-prog')); // runs a program
+      if (c === 'sort') return !s.some((a) => a.startsWith('--co')); // --compress-program (any abbreviation) runs a program
       return true;
-    };
+    });
     const parts = []; // split() of the command and of every $(...) in it
     const collect = (s, depth) => { if (depth > 5) return; const p = split(s); parts.push(p); p.subs.forEach((x) => collect(x, depth + 1)); };
     collect(scan.ok ? scan.code : src, 0);
@@ -997,8 +1026,28 @@ function makeGuard(cwd) {
     // crontab lines start with 5 time fields (* * * * *); in echo/printf text for crontab they are not globs
     const cronless = (s, w) => (cronInstall && /^(echo|printf)$/.test(cmd0(s)) ? w.replace(/^\s*(?:[*\d][*\d,/-]*\s+){5}/, '') : w);
     // the words inside a quoted code string: x=, quotes and backslashes off ("glob('nine-lives.j*')" -> nine-lives.j*)
-    const inner = (w) => words(w.replace(/^[A-Za-z_]\w*=/, '').replace(/['"\\]/g, ' '));
-    const globHit = parts.some((p) => p.outs.some((w, k) => p.outs.g[k] && globTok(w)) || p.segs.some((s) => s.some((w, k) => counts(s, k) && inner(cronless(s, w)).some(globTok))))
+    // for a sed that runs commands, also cut at every character that may be an s delimiter: s/a/echo x > nine-lives.j*/e,
+    // s~a~..~e, sxaxx..xe (#17)
+    // Fields and delimiters come from the sed arguments joined by newlines, as sed joins its -e scripts.
+    const SED_F = new RegExp(`s(${SED_D})((?:\\\\.|(?!\\1)[^\\\\])*)\\1((?:\\\\.|(?!\\1)[^\\\\])*)\\1`, 'y');
+    const sedParts = memo((s) => {
+      const t = s.slice(s.indexOf('sed') + 1).join('\n'); const fields = [];
+      // the fields of an s command starting at every s (a decoy s in a comment or address must not hide the real one).
+      // Each field ends at the next copy of its delimiter, so this stays within 127 passes over the text.
+      for (let i = t.indexOf('s'); i >= 0; i = t.indexOf('s', i + 1)) {
+        SED_F.lastIndex = i; const m = SED_F.exec(t);
+        if (m) fields.push(...words(`${m[2]} ${m[3]}`.replace(/\\(.)/g, '$1').replace(/['"\\]/g, ' ')));
+      }
+      // every possible delimiter, each one alone ("." must not cut nine-lives.j*): at most 127
+      return { fields, delims: [...new Set([...t.matchAll(new RegExp(`s(${SED_D})`, 'g'))].map((m) => m[1]))] };
+    });
+    const inner = (w, s) => {
+      const ws = words(w.replace(/^[A-Za-z_]\w*=/, '').replace(/['"\\]/g, ' '));
+      if (cmd0(s) !== 'sed' || !sedExec(s)) return ws;
+      return ws.concat(...sedParts(s).delims.map((d) => ws.flatMap((x) => x.split(d))));
+    };
+    const sedHit = (s) => cmd0(s) === 'sed' && sedExec(s) && sedParts(s).fields.some(globTok);
+    const globHit0 = parts.some((p) => p.outs.some((w, k) => p.outs.g[k] && globTok(w)) || p.segs.some((s) => sedHit(s) || s.some((w, k) => counts(s, k) && inner(cronless(s, w), s).some(globTok))))
       || (scan.ok && runsCode && scan.bodies.some((b) => words(b.text.replace(/['"\\]/g, ' ')).some(globTok)));
     // a .claude folder itself, its settings/hooks/plugins, or a path in it the text does not fully show ($x, *, .., {a,b})
     const claudeTok = (w) => {
@@ -1007,13 +1056,66 @@ function makeGuard(cwd) {
       if (rest && rest[0] !== '/') return /^[$`{*?[#]/.test(rest);
       return /[$`{*?[#]|\.\./.test(rest) || path.posix.normalize('/' + rest) === '/' || CLAUDE_CFG.test('.claude' + rest);
     };
-    const inClaude = /(^|\/)\.claude(\/|$)/.test(cwd) && toks.some((w) => /(^|\/)(settings[^/]*\.json|hooks|plugins)(\/|$)|\.\./i.test(w) || /[*?[]/.test(w));
+    const inClaude = (ws) => /(^|\/)\.claude(\/|$)/.test(cwd) && ws.some((w) => /(^|\/)(settings[^/]*\.json|hooks|plugins)(\/|$)|\.\./i.test(w) || /[*?[]/.test(w));
     // "lives" + "json" in any order also catches names built from pieces (${a}e-lives.json, nin{e}-lives.json, $(echo ne)-lives.json).
     // A name like nine-lives.log or nine-lives-notes.md before a space or the end is not a config name, so it does not count.
-    const livesText = norm.replace(/lives[\w-]*\.(?!j)[a-z0-9]{1,5}(?=$|[\s;|&<>])/gi, '');
+    // brace lists build words the text does not show (.nine-l{i,}ves.js{o,}n, ~/.c{l,}aude): their expansions count too (#13)
+    // braceSrc: the text bash runs brace expansion on. Quoted text, an escaped character, $(..) and `..` stay inside
+    // their word as plain characters (_), so a list item like "a b", \}, $(x) or $'..' is one literal item, as in bash.
+    // The inside of each $(..) and `..` is read on its own (into more). null: over 4 levels deep.
+    const lit = (t) => t.replace(/[{},\s;|&<>()]/g, '_');
+    const closeAt = (s, i, end) => { // index of the ) or ` that closes at i, skipping quotes and escapes
+      let d = 1; let q = null;
+      for (let j = i; j < s.length; j++) {
+        const c = s[j];
+        if (q === "'") { if (c === "'") q = null; continue; }
+        if (c === '\\') { j++; continue; }
+        if (q === '"') { if (c === '"') q = null; continue; }
+        if (c === "'" || c === '"') q = c;
+        else if (end === '`' && c === '`') return j;
+        else if (end === ')' && c === '(') d++;
+        else if (end === ')' && c === ')' && --d === 0) return j;
+      }
+      return s.length;
+    };
+    const braceSrc = (s, more, depth) => {
+      if (depth > 4) return null;
+      let out = ''; let q = null;
+      for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (q === "'" || q === "$'") {
+          if (q === "$'" && c === '\\') { out += '_'; i++; continue; } // in $'..' a \' does not end it
+          if (c === "'") q = null; else out += lit(c);
+          continue;
+        }
+        if (c === '\\') { out += lit(s[i + 1] || ''); i++; continue; }
+        if (c === '`' || (c === '$' && s[i + 1] === '(')) {
+          const a = c === '`' ? i + 1 : i + 2; const j = closeAt(s, a, c === '`' ? '`' : ')');
+          const sub = braceSrc(s.slice(a, j), more, depth + 1); if (sub === null) return null;
+          more.push(sub); out += '_'; i = j; continue;
+        }
+        if (q === '"') { if (c === '"') q = null; else out += lit(c); continue; }
+        if (c === '$' && s[i + 1] === "'") { q = "$'"; i++; continue; }
+        if (c === "'" || c === '"') { q = c; continue; }
+        out += c;
+      }
+      return out;
+    };
+    // the words bash expands braces in: the command, heredoc bodies and quoted words that run as code (bash -c '..',
+    // echo '..' | sh). Over 4096 words in all, or a word that cannot be expanded cheaply, counts as a config name.
+    const bx = [];
+    const bxAdd = (t) => {
+      const more = []; const b = braceSrc(t, more, 0); if (b === null) return false;
+      return [b, ...more].every((x) => words(x).every((w) => { if (!w.includes('{') || !/,|\.\./.test(w)) return true; const e = braceWords(w); return !!e && bx.push(...e) <= 4096; }));
+    };
+    const codeTexts = [scan.ok ? scan.code : src, ...(scan.ok && runsCode ? scan.bodies.map((b) => b.text) : []),
+      ...parts.flatMap((p) => p.segs.flatMap((s) => s.filter((w, k) => w.includes('{') && counts(s, k))))];
+    if (!codeTexts.every(bxAdd)) bx.push('.nine-lives.json');
+    const globHit = globHit0 || bx.some(globTok); // .nine-l{i,{x}}ves.j*: the glob is whole only after expansion
+    const livesText = [norm, ...bx].join(' ').replace(/lives[\w-]*\.(?!j)[a-z0-9]{1,5}(?=$|[\s;|&<>])/gi, '');
     const livesHit = /lives/i.test(livesText) && /json/i.test(livesText);
     const forget = /guard\.js\W+config\W+forget/.test(norm);
-    if (!livesHit && !globHit && !forget && !inClaude && !toks.some(claudeTok)) return;
+    if (!livesHit && !globHit && !forget && !inClaude(toks.concat(bx)) && !toks.concat(bx).some(claudeTok)) return;
     // read-only shapes: no VAR=x prefix (GIT_PAGER=sh git show runs a program), plain ASCII (no look-alike spaces)
     const GITREAD = ['diff', 'log', 'show', 'status', 'blame'];
     const BRANCH_RO = ['--show-current', '--list', '-a', '-r', '-v', '-vv', '--all', '--remotes'];
@@ -1023,12 +1125,16 @@ function makeGuard(cwd) {
       let i = 1;
       while (s[i] === '-C' || s[i] === '--no-pager') i += s[i] === '-C' ? 2 : 1; // never -c, --exec-path, --git-dir
       const sub = s[i]; const rest = s.slice(i + 1);
-      if (rest.some((a) => /^--o/.test(a))) return false; // --output and its abbreviations write a file
+      if (rest.some((a) => /^--(ou|o$|o=)/.test(a))) return false; // --output and its abbreviations write a file (--oneline does not)
       if (sub === 'add' && addOk) return rest.every((a) => !a.startsWith('-') || /^(-A|--all|-u|--update|-v|--verbose|-f|--force|-n|--dry-run|--)$/.test(a));
       return GITREAD.includes(sub) || (sub === 'branch' && rest.every((a) => BRANCH_RO.includes(a)));
     };
     // gh: these verbs print or talk to GitHub only; --web hands the URL to a browser program, --editor runs an editor
-    const ghRo = (s) => (/^(pr|issue)$/.test(s[1]) ? /^(view|list|checks|status|diff|comment|create|edit|close|reopen)$/.test(s[2] || '') : s[1] === 'repo' && s[2] === 'view')
+    // (never download, checkout, clone, api, alias or extension: those write files or run programs)
+    const GH_RO = { pr: /^(view|list|checks|status|diff|comment|create|edit|close|reopen)$/, repo: /^view$/, release: /^(list|view)$/,
+      run: /^(list|view)$/, workflow: /^(list|view)$/, label: /^list$/, search: /^(repos|issues|prs|code|commits)$/ };
+    GH_RO.issue = GH_RO.pr;
+    const ghRo = (s) => Object.prototype.hasOwnProperty.call(GH_RO, s[1]) && GH_RO[s[1]].test(s[2] || '')
       && !s.some((a) => /^--(web|editor)/.test(a) || /^-[a-zA-Z]*[we]/.test(a));
     // find only lists unless it has an action that runs, deletes or writes; a glob word must not be able to expand
     // to one (a file named "-exec" in the folder would do it)
@@ -1040,6 +1146,15 @@ function makeGuard(cwd) {
     const roSeg = (s) => {
       if (s.every((x) => /^[A-Za-z_]\w*=/.test(x))) return s.every((x) => !RISKY_VAR.test(x.split('=')[0]));
       if (s.slice(1).some((a) => a.includes('$'))) return DOLLAR_OK.has(s[0]);
+      // rg runs programs with --pre (#13), --hostname-bin and -z/--search-zip (decompressors from PATH)
+      if (s[0] === 'rg' && s.some((a) => /^--(pre|hostname-bin|search-zip)|^-[^-]*z/.test(a))) return false;
+      // sort -T writes temp files into a folder; a glob can expand to an option (a file named -o) or to two files for uniq
+      if (s[0] === 'sort' && s.some((a) => /^--[oct]|^-[^-]*[oT]/.test(a))) return false;
+      if (/^(rg|sort|uniq)$/.test(s[0]) && s.g && s.g.some(Boolean)) return false;
+      if (s[0] === 'uniq') { // a second file name is the output; after -- every word is a file name
+        const dd = s.indexOf('--'); const files = (dd < 0 ? s.slice(1) : s.slice(1, dd)).filter((a) => a === '-' || !a.startsWith('-'));
+        if (files.length + (dd < 0 ? 0 : s.length - dd - 1) > 1) return false;
+      }
       return READONLY.has(s[0]) || (s[0] === 'git' && gitRo(s)) || (s[0] === 'gh' && ghRo(s)) || (s[0] === 'find' && findRo(s));
     };
     // an output redirect is fine when it is a plain path that is not a config target, from every folder a cd reached

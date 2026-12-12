@@ -1,12 +1,14 @@
 {
   "name": "nine-lives",
   "owner": { "name": "cikle" },
-  "metadata": { "description": "Guard hooks and a workflow skill for Claude Code sessions that commit and push." },
+  "metadata": { "description": "Guard hooks and a workflow skill that stop Claude Code from force-pushing, leaking secrets and running destructive deletes." },
   "plugins": [
     {
       "name": "nine-lives",
       "source": "./",
-      "description": "Safe defaults for Claude Code sessions that commit and push: a git/secrets workflow skill plus hooks that enforce it."
+      "description": "Stops Claude Code from force-pushing, leaking secrets and running destructive deletes, and tells it the safe way instead. Every rule adjustable; zero dependencies.",
+      "category": "security",
+      "tags": ["claude-code", "hooks", "guardrails", "git-safety", "secrets", "force-push", "agent-safety", "pre-tool-use", "permissions"]
     }
   ]
 }
