@@ -998,10 +998,13 @@ function makeGuard(cwd) {
     const cmd0 = (s) => s.find((x) => !KEYWORDS.test(x)) || ''; // "do printf x" -> printf
     // sed runs a shell with the e command or the e flag of s///; gh alias/extension run programs; crontab installs a schedule
     // an e after an address character (1e, /a/e, /a/Ie, $e, !e, ;e, {e) or at the start of a script: may be the e command
-    // GNU sed takes any single-byte character but backslash and newline as the s delimiter, letters included (sxaxbxe).
+    // GNU sed takes any single-byte character but backslash and newline as the s delimiter, letters and control bytes
+    // included (sxaxbxe); a \cREGEXc address can end in any character, so one with an e anywhere counts as running.
     // Both checks run once per segment (memo): they are called for every word.
     const memo = (f) => { const m = new Map(); return (s) => { if (!m.has(s)) m.set(s, f(s)); return m.get(s); }; };
-    const sedExec = memo((s) => s.some((a) => /(^|[\d$/!}IM;{\s,])e/.test(a) || /(^|[;\n{])[^;\n{]*?s([ -[\]-~])(?:\\.|(?!\2)[^\\])*\2(?:\\.|(?!\2)[^\\])*\2[gpiImMw\d]*e/.test(a)));
+    const SED_D = '[\\x01-\\x09\\x0b-\\x5b\\x5d-\\x7f]';
+    const SED_S = new RegExp(`(^|[;\\n{])[^;\\n{]*?s(${SED_D})(?:\\\\.|(?!\\2)[^\\\\])*\\2(?:\\\\.|(?!\\2)[^\\\\])*\\2[gpiImMw\\d]*e`);
+    const sedExec = memo((s) => s.some((a) => /(^|[\d$/!}IM;{\s,])e/.test(a) || (/(^|[;\n{,!\s])\\[^\n]/.test(a) && a.includes('e')) || SED_S.test(a)));
     const noCode = memo((s) => {
       const c = cmd0(s);
       if (!c || s.every((x) => KEYWORDS.test(x) || /^[A-Za-z_]\w*=/.test(x))) return true;
@@ -1024,14 +1027,18 @@ function makeGuard(cwd) {
     // the words inside a quoted code string: x=, quotes and backslashes off ("glob('nine-lives.j*')" -> nine-lives.j*)
     // for a sed that runs commands, also cut at every character that may be an s delimiter: s/a/echo x > nine-lives.j*/e,
     // s~a~..~e, sxaxx..xe (#17)
-    // Fields and delimiters come from the whole segment joined by newlines, as sed joins its -e scripts.
+    // Fields and delimiters come from the sed arguments joined by newlines, as sed joins its -e scripts.
+    const SED_F = new RegExp(`s(${SED_D})((?:\\\\.|(?!\\1)[^\\\\])*)\\1((?:\\\\.|(?!\\1)[^\\\\])*)\\1`, 'y');
     const sedParts = memo((s) => {
-      const args = s.slice(s.indexOf('sed') + 1); const t = args.join('\n');
-      // the fields of each s command, read left to right like sed does, in each argument and in all of them joined
-      const fields = [...args, t].flatMap((a) => [...a.matchAll(/s([ -[\]-~])((?:\\.|(?!\1)[^\\])*)\1((?:\\.|(?!\1)[^\\])*)\1/g)])
-        .flatMap((m) => words(`${m[2]} ${m[3]}`.replace(/\\(.)/g, '$1').replace(/['"\\]/g, ' ')));
-      // every possible delimiter, each one alone ("." must not cut nine-lives.j*); ASCII only, so at most 95
-      return { fields, delims: [...new Set([...t.matchAll(/s([ -[\]-~])/g)].map((m) => m[1]))] };
+      const t = s.slice(s.indexOf('sed') + 1).join('\n'); const fields = [];
+      // the fields of an s command starting at every s (a decoy s in a comment or address must not hide the real one).
+      // Each field ends at the next copy of its delimiter, so this stays within 127 passes over the text.
+      for (let i = t.indexOf('s'); i >= 0; i = t.indexOf('s', i + 1)) {
+        SED_F.lastIndex = i; const m = SED_F.exec(t);
+        if (m) fields.push(...words(`${m[2]} ${m[3]}`.replace(/\\(.)/g, '$1').replace(/['"\\]/g, ' ')));
+      }
+      // every possible delimiter, each one alone ("." must not cut nine-lives.j*): at most 127
+      return { fields, delims: [...new Set([...t.matchAll(new RegExp(`s(${SED_D})`, 'g'))].map((m) => m[1]))] };
     });
     const inner = (w, s) => {
       const ws = words(w.replace(/^[A-Za-z_]\w*=/, '').replace(/['"\\]/g, ' '));
@@ -1039,7 +1046,7 @@ function makeGuard(cwd) {
       return ws.concat(...sedParts(s).delims.map((d) => ws.flatMap((x) => x.split(d))));
     };
     const sedHit = (s) => cmd0(s) === 'sed' && sedExec(s) && sedParts(s).fields.some(globTok);
-    const globHit = parts.some((p) => p.outs.some((w, k) => p.outs.g[k] && globTok(w)) || p.segs.some((s) => sedHit(s) || s.some((w, k) => counts(s, k) && inner(cronless(s, w), s).some(globTok))))
+    const globHit0 = parts.some((p) => p.outs.some((w, k) => p.outs.g[k] && globTok(w)) || p.segs.some((s) => sedHit(s) || s.some((w, k) => counts(s, k) && inner(cronless(s, w), s).some(globTok))))
       || (scan.ok && runsCode && scan.bodies.some((b) => words(b.text.replace(/['"\\]/g, ' ')).some(globTok)));
     // a .claude folder itself, its settings/hooks/plugins, or a path in it the text does not fully show ($x, *, .., {a,b})
     const claudeTok = (w) => {
@@ -1048,7 +1055,7 @@ function makeGuard(cwd) {
       if (rest && rest[0] !== '/') return /^[$`{*?[#]/.test(rest);
       return /[$`{*?[#]|\.\./.test(rest) || path.posix.normalize('/' + rest) === '/' || CLAUDE_CFG.test('.claude' + rest);
     };
-    const inClaude = /(^|\/)\.claude(\/|$)/.test(cwd) && toks.some((w) => /(^|\/)(settings[^/]*\.json|hooks|plugins)(\/|$)|\.\./i.test(w) || /[*?[]/.test(w));
+    const inClaude = (ws) => /(^|\/)\.claude(\/|$)/.test(cwd) && ws.some((w) => /(^|\/)(settings[^/]*\.json|hooks|plugins)(\/|$)|\.\./i.test(w) || /[*?[]/.test(w));
     // "lives" + "json" in any order also catches names built from pieces (${a}e-lives.json, nin{e}-lives.json, $(echo ne)-lives.json).
     // A name like nine-lives.log or nine-lives-notes.md before a space or the end is not a config name, so it does not count.
     // brace lists build words the text does not show (.nine-l{i,}ves.js{o,}n, ~/.c{l,}aude): their expansions count too (#13)
@@ -1103,10 +1110,11 @@ function makeGuard(cwd) {
     const codeTexts = [scan.ok ? scan.code : src, ...(scan.ok && runsCode ? scan.bodies.map((b) => b.text) : []),
       ...parts.flatMap((p) => p.segs.flatMap((s) => s.filter((w, k) => w.includes('{') && counts(s, k))))];
     if (!codeTexts.every(bxAdd)) bx.push('.nine-lives.json');
+    const globHit = globHit0 || bx.some(globTok); // .nine-l{i,{x}}ves.j*: the glob is whole only after expansion
     const livesText = [norm, ...bx].join(' ').replace(/lives[\w-]*\.(?!j)[a-z0-9]{1,5}(?=$|[\s;|&<>])/gi, '');
     const livesHit = /lives/i.test(livesText) && /json/i.test(livesText);
     const forget = /guard\.js\W+config\W+forget/.test(norm);
-    if (!livesHit && !globHit && !forget && !inClaude && !toks.concat(bx).some(claudeTok)) return;
+    if (!livesHit && !globHit && !forget && !inClaude(toks.concat(bx)) && !toks.concat(bx).some(claudeTok)) return;
     // read-only shapes: no VAR=x prefix (GIT_PAGER=sh git show runs a program), plain ASCII (no look-alike spaces)
     const GITREAD = ['diff', 'log', 'show', 'status', 'blame'];
     const BRANCH_RO = ['--show-current', '--list', '-a', '-r', '-v', '-vv', '--all', '--remotes'];

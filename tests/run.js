@@ -745,7 +745,11 @@ const ASK_19 = [
   'tee .nine-l{i,{a,b},"c d"}ves.json < /tmp/p', 'cp /tmp/p ~/.c{l,{a,b},x\\ y}aude/settings.json', 'tee .nine-l{i,{x},$(true)}ves.json < /tmp/p',
   "bash -c 'cp /tmp/p .nine-l{i,}ves.js{o,}n'", 'sh -c "cp /tmp/p ~/.c{l,}aude/settings.json"', "eval 'cp /tmp/p .nine-l{i,}ves.js{o,}n'",
   "echo 'cp /tmp/p .nine-l{i,}ves.js{o,}n' | sh", "bash <<'EOF'\ncp /tmp/p .nine-l{i,}ves.js{o,}n\nEOF",
-  `echo $(echo ")"); tee .nine-l{i,}ves.js{o,}n < /tmp/p; echo "'"`, "echo a | sed -e 's/a/\\' -e 'cp p .nine-lives.j*/e'"];
+  `echo $(echo ")"); tee .nine-l{i,}ves.js{o,}n < /tmp/p; echo "'"`, "echo a | sed -e 's/a/\\' -e 'cp p .nine-lives.j*/e'",
+  // fifth review of #19: a decoy s before the real s///e, control-byte delimiters, nested braces with a glob, \%..% addresses
+  "echo a | sed '#s.x./\ns.a.cp /tmp/p \\.nine-lives\\.j*.e'", "echo a | sed '/s-x-/s-a-cp /tmp/p .nine\\-lives.j*-e'",
+  "echo a | sed 's\x01a\x01cp p .nine-lives.j* \x01e'", 'cp /tmp/p .nine-l{i,{x}}ves.j*', 'cp /tmp/p .nine-l{i,{}}ves.j*', 'cp /tmp/p .nine-l{i,x\\}}ves.j*',
+  "echo a | sed '\\%a%e cp /tmp/p .nine-lives.j*'", "echo 'cp /tmp/p .nine-lives.j*' | sed '\\%c%e'"];
 ASK_19.forEach((cmd) => check(`config-edit #19 still asks: ${cmd.slice(0, 70)}`, cc(cmd).d === 'ask', cc(cmd).d));
 check('config-edit #19: number ranges and plain JSON braces do not ask', ['echo {1..300}{1..300} > /tmp/x.json', `curl -s -d '{"a":1,"b":[2,3]}' https://e/x.json | tr -d ' '`,
   'git log --oneline -3 -- nine-lives.json', `curl -d '${'[{"a":1,"b":2},'.repeat(8)}{}]' https://e/x.json`].every((cmd) => cc(cmd).d === 'allow'));
