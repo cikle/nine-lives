@@ -393,6 +393,23 @@ function split(src) {
   return { segs, subs, outs };
 }
 
+// bash brace expansion of one word: a{b,c}d -> [abd, acd]; a letter range {a..z} lists its letters, a number range
+// gives one digit (digits never spell a config name). null when it grows past 1024 words.
+function braceWords(w, out = []) {
+  const re = /\{([^{}]*)\}/g; let m;
+  while ((m = re.exec(w))) {
+    const r = /^([A-Za-z]|-?\d+)\.\.([A-Za-z]|-?\d+)(\.\.-?\d+)?$/.exec(m[1]);
+    let alts = null;
+    if (m[1].includes(',')) alts = m[1].split(',');
+    else if (r && /\d/.test(r[1] + r[2])) alts = ['0'];
+    else if (r) { const [a, b] = [r[1].charCodeAt(0), r[2].charCodeAt(0)].sort((x, y) => x - y); alts = []; for (let c = a; c <= b; c++) alts.push(String.fromCharCode(c)); }
+    if (!alts) continue; // {} or {x}: plain text
+    for (const a of alts) if (!braceWords(w.slice(0, m.index) + a + w.slice(m.index + m[0].length), out) || out.length > 1024) return null;
+    return out;
+  }
+  out.push(w); return out;
+}
+
 // ---------- the guard ----------
 const READERS = new Set(['cat', 'bat', 'batcat', 'less', 'more', 'head', 'tail', 'grep', 'egrep', 'fgrep',
   'rg', 'ag', 'sed', 'awk', 'cut', 'sort', 'uniq', 'nl', 'tac', 'od', 'xxd', 'hexdump', 'strings',
@@ -932,10 +949,12 @@ function makeGuard(cwd) {
   const CFG_NAMES = ['nine-lives.json', '.nine-lives.json'];
   // settings*.json, hooks/ and plugins/ inside a .claude folder: they decide which hooks run
   const CLAUDE_CFG = /(^|\/)\.claude\/+(settings[^/]*\.json|hooks|plugins)(\/|$)/i;
+  // rg (--pre), sort (-o, --compress-program) and uniq (a second file name) are read-only only in the shapes roSeg checks
   const READONLY = new Set(['cat', 'ls', 'head', 'tail', 'wc', 'stat', 'file', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'diff', 'jq', 'test', '[',
-    'echo', 'pwd', 'cd', 'cut']);
+    'echo', 'pwd', 'cd', 'cut', 'tr', 'sort', 'uniq', 'nl', 'basename', 'dirname', 'true', 'false']);
   // these have no option that writes a file or runs a program, so a $x argument cannot turn them into a writer
-  const DOLLAR_OK = new Set(['cat', 'ls', 'head', 'tail', 'wc', 'stat', 'file', 'grep', 'egrep', 'fgrep', 'diff', 'jq', 'test', '[', 'echo', 'pwd', 'cut']);
+  const DOLLAR_OK = new Set(['cat', 'ls', 'head', 'tail', 'wc', 'stat', 'file', 'grep', 'egrep', 'fgrep', 'diff', 'jq', 'test', '[', 'echo', 'pwd', 'cut',
+    'tr', 'nl', 'basename', 'dirname', 'true', 'false']);
   function checkConfigFile(p) { // Edit / Write tools
     if (typeof p !== 'string' || !p) return;
     const abs = path.resolve(cwd, p);
@@ -997,8 +1016,12 @@ function makeGuard(cwd) {
     // crontab lines start with 5 time fields (* * * * *); in echo/printf text for crontab they are not globs
     const cronless = (s, w) => (cronInstall && /^(echo|printf)$/.test(cmd0(s)) ? w.replace(/^\s*(?:[*\d][*\d,/-]*\s+){5}/, '') : w);
     // the words inside a quoted code string: x=, quotes and backslashes off ("glob('nine-lives.j*')" -> nine-lives.j*)
-    const inner = (w) => words(w.replace(/^[A-Za-z_]\w*=/, '').replace(/['"\\]/g, ' '));
-    const globHit = parts.some((p) => p.outs.some((w, k) => p.outs.g[k] && globTok(w)) || p.segs.some((s) => s.some((w, k) => counts(s, k) && inner(cronless(s, w)).some(globTok))))
+    // for a sed that runs commands, also cut at the s delimiter and flags: s/a/echo x > nine-lives.j*/e (#17)
+    const inner = (w, s) => {
+      const ws = words(w.replace(/^[A-Za-z_]\w*=/, '').replace(/['"\\]/g, ' '));
+      return cmd0(s) === 'sed' && sedExec(s) ? ws.concat(ws.flatMap((x) => x.split(/[^\w.*?[\]{}~-]+/))) : ws;
+    };
+    const globHit = parts.some((p) => p.outs.some((w, k) => p.outs.g[k] && globTok(w)) || p.segs.some((s) => s.some((w, k) => counts(s, k) && inner(cronless(s, w), s).some(globTok))))
       || (scan.ok && runsCode && scan.bodies.some((b) => words(b.text.replace(/['"\\]/g, ' ')).some(globTok)));
     // a .claude folder itself, its settings/hooks/plugins, or a path in it the text does not fully show ($x, *, .., {a,b})
     const claudeTok = (w) => {
@@ -1010,10 +1033,12 @@ function makeGuard(cwd) {
     const inClaude = /(^|\/)\.claude(\/|$)/.test(cwd) && toks.some((w) => /(^|\/)(settings[^/]*\.json|hooks|plugins)(\/|$)|\.\./i.test(w) || /[*?[]/.test(w));
     // "lives" + "json" in any order also catches names built from pieces (${a}e-lives.json, nin{e}-lives.json, $(echo ne)-lives.json).
     // A name like nine-lives.log or nine-lives-notes.md before a space or the end is not a config name, so it does not count.
-    const livesText = norm.replace(/lives[\w-]*\.(?!j)[a-z0-9]{1,5}(?=$|[\s;|&<>])/gi, '');
+    // brace lists build words the text does not show (.nine-l{i,}ves.js{o,}n, ~/.c{l,}aude): their expansions count too (#13)
+    const bx = toks.flatMap((w) => (/\{[^{}]*(,|\.\.)[^{}]*\}/.test(w) ? braceWords(w) || ['.nine-lives.json'] : []));
+    const livesText = [norm, ...bx].join(' ').replace(/lives[\w-]*\.(?!j)[a-z0-9]{1,5}(?=$|[\s;|&<>])/gi, '');
     const livesHit = /lives/i.test(livesText) && /json/i.test(livesText);
     const forget = /guard\.js\W+config\W+forget/.test(norm);
-    if (!livesHit && !globHit && !forget && !inClaude && !toks.some(claudeTok)) return;
+    if (!livesHit && !globHit && !forget && !inClaude && !toks.concat(bx).some(claudeTok)) return;
     // read-only shapes: no VAR=x prefix (GIT_PAGER=sh git show runs a program), plain ASCII (no look-alike spaces)
     const GITREAD = ['diff', 'log', 'show', 'status', 'blame'];
     const BRANCH_RO = ['--show-current', '--list', '-a', '-r', '-v', '-vv', '--all', '--remotes'];
@@ -1023,12 +1048,16 @@ function makeGuard(cwd) {
       let i = 1;
       while (s[i] === '-C' || s[i] === '--no-pager') i += s[i] === '-C' ? 2 : 1; // never -c, --exec-path, --git-dir
       const sub = s[i]; const rest = s.slice(i + 1);
-      if (rest.some((a) => /^--o/.test(a))) return false; // --output and its abbreviations write a file
+      if (rest.some((a) => /^--(ou|o$|o=)/.test(a))) return false; // --output and its abbreviations write a file (--oneline does not)
       if (sub === 'add' && addOk) return rest.every((a) => !a.startsWith('-') || /^(-A|--all|-u|--update|-v|--verbose|-f|--force|-n|--dry-run|--)$/.test(a));
       return GITREAD.includes(sub) || (sub === 'branch' && rest.every((a) => BRANCH_RO.includes(a)));
     };
     // gh: these verbs print or talk to GitHub only; --web hands the URL to a browser program, --editor runs an editor
-    const ghRo = (s) => (/^(pr|issue)$/.test(s[1]) ? /^(view|list|checks|status|diff|comment|create|edit|close|reopen)$/.test(s[2] || '') : s[1] === 'repo' && s[2] === 'view')
+    // (never download, checkout, clone, api, alias or extension: those write files or run programs)
+    const GH_RO = { pr: /^(view|list|checks|status|diff|comment|create|edit|close|reopen)$/, repo: /^view$/, release: /^(list|view)$/,
+      run: /^(list|view)$/, workflow: /^(list|view)$/, label: /^list$/, search: /^(repos|issues|prs|code|commits)$/ };
+    GH_RO.issue = GH_RO.pr;
+    const ghRo = (s) => Object.prototype.hasOwnProperty.call(GH_RO, s[1]) && GH_RO[s[1]].test(s[2] || '')
       && !s.some((a) => /^--(web|editor)/.test(a) || /^-[a-zA-Z]*[we]/.test(a));
     // find only lists unless it has an action that runs, deletes or writes; a glob word must not be able to expand
     // to one (a file named "-exec" in the folder would do it)
@@ -1040,6 +1069,9 @@ function makeGuard(cwd) {
     const roSeg = (s) => {
       if (s.every((x) => /^[A-Za-z_]\w*=/.test(x))) return s.every((x) => !RISKY_VAR.test(x.split('=')[0]));
       if (s.slice(1).some((a) => a.includes('$'))) return DOLLAR_OK.has(s[0]);
+      if (s[0] === 'rg' && s.some((a) => a.startsWith('--pre'))) return false; // runs a program on every file (#13)
+      if (s[0] === 'sort' && s.some((a) => /^--[oc]|^-[a-zA-Z]*o/.test(a))) return false;
+      if (s[0] === 'uniq' && s.slice(1).filter((a) => a === '-' || !a.startsWith('-')).length > 1) return false;
       return READONLY.has(s[0]) || (s[0] === 'git' && gitRo(s)) || (s[0] === 'gh' && ghRo(s)) || (s[0] === 'find' && findRo(s));
     };
     // an output redirect is fine when it is a plain path that is not a config target, from every folder a cd reached

@@ -699,6 +699,32 @@ const ASK_15 = [`cd /srv/recon/.claude && python3 -c "\nimport json;p='settings.
   "printf '1e echo x > nine-lives.j*\\n' > /tmp/s.sed; sed -f /tmp/s.sed /tmp/x", "sed -f /dev/stdin /tmp/x <<'EOF'\n1e echo x > nine-lives.j*\nEOF",
   "sed --file=/dev/stdin /tmp/x <<'EOF'\n1e echo x > nine-lives.j*\nEOF", "cat > /tmp/s.sed <<'EOF'\n1e echo x > nine-lives.j*\nEOF\nsed -nf /tmp/s.sed /tmp/x"];
 ASK_15.forEach((cmd) => check(`config-edit #15 still asks: ${cmd.slice(0, 70)}`, cc(cmd).d === 'ask', cc(cmd).d));
+// nine-lives#19: read-only commands that warned in Recon's session on 12 Dec (bypass mode), plus close relatives
+const READ_19 = [
+  `cd /srv/recon/projects/clove && ls ops | head -80 | tr '\\n' ' '; echo; ls services services/* -d | tr '\\n' ' '; echo; grep -il "backtest\\|paper\\|promot" docs/*.md 2>/dev/null | head; ls docs | head -30 | tr '\\n' ' '`,
+  'cd /srv/recon/projects/nine-lives/repo && git diff --stat; git show origin/main:.claude-plugin/plugin.json; git log origin/main --oneline -6; git show origin/main:README.md | head -60; git show origin/main:skills/nine-lives/SKILL.md | head -8; gh release list -L 3',
+  "head -15 scripts/agent-after.sh | grep -v '^$'",
+  'ls src/* | sort | uniq -c | sort -rn | nl', 'ls src/* | sort -u', 'basename x/nine-lives.json; dirname x/nine-lives.json', 'ls src/*; true',
+  'gh release view v1 -R a/nine-lives --json tagName', 'gh run list -R a/nine-lives --json status', 'gh run view 1 -R a/nine-lives --log | tail',
+  'gh workflow list -R a/nine-lives --json name', 'gh label list -R a/nine-lives --json name', 'gh search issues nine-lives --json title',
+  'rg -n x ~/.claude/nine-lives.json', 'ls src/* | tr a-z A-Z', 'f=x; ls src/* | tr $f y'];
+READ_19.forEach((cmd) => check(`config-edit #19 allows: ${cmd.slice(0, 70)}`, cc(cmd).d === 'allow', cc(cmd).reason.slice(0, 80)));
+const ASK_19 = [
+  // the new read-only commands keep their writing shapes out
+  'ls src/* | sort -o .nine-lives.json', 'ls src/* | sort --output=.nine-lives.json', 'ls src/* | sort -ro .nine-lives.json',
+  `ls src/* | sort -S 1 --compress-program=x`, 'ls src/* | uniq - .nine-lives.json', 'cat x | uniq in ~/.claude/settings.json', 'f=x; ls src/* | sort $f',
+  'gh release download v1 -R a/nine-lives -p "*.json"', 'gh run download 1 -D ~/.claude/plugins/x', 'git log --ou=.nine-lives.json', 'git log --o=.nine-lives.json', 'git log --oneline --output=.nine-lives.json', 'gh release view v1 -R a/nine-lives --json a -w',
+  'gh __proto__ x -R a/nine-lives --json', 'gh repo clone a/nine-lives .claude/plugins/x',
+  // #13: rg --pre runs a program; a config name built from brace lists
+  'rg --pre rm x ~/.claude/nine-lives.json', 'rg --pre=rm x .nine-lives.json', 'rg --pre-glob "*" --pre rm x ~/.claude/settings.json',
+  'cp x .nine-l{i,}ves.js{o,}n', 'cp x ~/.claude/nine-{l,m}ives.js{o,}n', 'cp x ~/.{claude,zz}/settings.json', 'cp x nine-l{h..j}ves.json',
+  'cp x ~/.c{l,}aude/hooks/h.sh', 'cp x nin{e..e}-l{i,}ves.json', 'cp x {.,x}nine-l{a,b,c,d,e,f,g,h,i}ves{1,2,3,4,5,6,7,8,9}.{a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z}{j,k}son',
+  // #17: a glob in the replacement of sed s///e
+  "echo a | sed 's/a/echo x > nine-lives.j*/e'", "echo a | sed 's/a/echo x > nine-lives.j*/ge'", "echo a | sed 's#a#echo x > nine-lives.j*#e'",
+  "echo a | sed 's,a,echo x > nine-lives.j*,e'", "echo a | sed 's|a|echo x>nine-lives.j*|e'", "echo a | sed -e 's/a/echo x > .cl*\\/settings.json/e'"];
+ASK_19.forEach((cmd) => check(`config-edit #19 still asks: ${cmd.slice(0, 70)}`, cc(cmd).d === 'ask', cc(cmd).d));
+check('config-edit #19: number ranges and plain JSON braces do not ask', ['echo {1..300}{1..300} > /tmp/x.json', `curl -s -d '{"a":1,"b":[2,3]}' https://e/x.json | tr -d ' '`,
+  'git log --oneline -3 -- nine-lives.json'].every((cmd) => cc(cmd).d === 'allow'));
 // the level: only the user file sets it (ask | warn | deny); project files and NINE_LIVES_OFF=all do not
 const lvl = (v, file) => { clear(); put(UCFG, { preset: 'relaxed', off: ['all'] }); if (file) put(file, { rules: { 'config-edit': v } }); return edit(CFG); };
 check('config-edit: user file "warn" turns the ask into a note', (() => { const r = lvl('warn', UCFG); return r.d === 'allow' && r.ctx.includes('[config-edit]'); })());
