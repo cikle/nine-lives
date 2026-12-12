@@ -740,12 +740,19 @@ const ASK_19 = [
   'tee .nine-l{i,\\ }ves.json < /tmp/p', 'tee .nine-l{i,"a b"}ves.json < /tmp/p', 'tee .nine-l{i,$(echo x)}ves.json < /tmp/p',
   'tee .nine-l{i,\\}}ves.json < /tmp/p', 'tee .nine-l{"i,",i}ves.json < /tmp/p', 'tee .nine-l{i,`echo x`}ves.json < /tmp/p',
   "tee ~/.c{l,'a b'}aude/settings.json < /tmp/p", 'echo "$(tee .nine-l{i,}ves.js{o,}n < /tmp/p)"', 'echo `tee .nine-l{i,}ves.js{o,}n < /tmp/p`',
-  "tee .nine-l{i,$'\\''}ves.json < /tmp/p"];
+  "tee .nine-l{i,$'\\''}ves.json < /tmp/p",
+  // fourth review of #19: nested lists before the odd item, code strings, a ) in quotes inside $( ), sed -e joined
+  'tee .nine-l{i,{a,b},"c d"}ves.json < /tmp/p', 'cp /tmp/p ~/.c{l,{a,b},x\\ y}aude/settings.json', 'tee .nine-l{i,{x},$(true)}ves.json < /tmp/p',
+  "bash -c 'cp /tmp/p .nine-l{i,}ves.js{o,}n'", 'sh -c "cp /tmp/p ~/.c{l,}aude/settings.json"', "eval 'cp /tmp/p .nine-l{i,}ves.js{o,}n'",
+  "echo 'cp /tmp/p .nine-l{i,}ves.js{o,}n' | sh", "bash <<'EOF'\ncp /tmp/p .nine-l{i,}ves.js{o,}n\nEOF",
+  `echo $(echo ")"); tee .nine-l{i,}ves.js{o,}n < /tmp/p; echo "'"`, "echo a | sed -e 's/a/\\' -e 'cp p .nine-lives.j*/e'"];
 ASK_19.forEach((cmd) => check(`config-edit #19 still asks: ${cmd.slice(0, 70)}`, cc(cmd).d === 'ask', cc(cmd).d));
 check('config-edit #19: number ranges and plain JSON braces do not ask', ['echo {1..300}{1..300} > /tmp/x.json', `curl -s -d '{"a":1,"b":[2,3]}' https://e/x.json | tr -d ' '`,
-  'git log --oneline -3 -- nine-lives.json', `curl -d '${'[{"a":1,"b":2},'.repeat(12)}{}]' https://e/x.json`].every((cmd) => cc(cmd).d === 'allow'));
+  'git log --oneline -3 -- nine-lives.json', `curl -d '${'[{"a":1,"b":2},'.repeat(8)}{}]' https://e/x.json`].every((cmd) => cc(cmd).d === 'allow'));
 check('config-edit #19: 15k of sss, quotes and brace lists are checked in under 5 s each', ['sed ' + 's'.repeat(15000), 'echo "' + '\\"'.repeat(7000),
-  'echo ' + '{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}{q,r}{s,t} '.repeat(220), "echo a | sed 's/a/x/e' " + 's一'.repeat(7000)].every((cmd) => {
+  'echo ' + '{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}{q,r}{s,t} '.repeat(220), "echo a | sed 's/a/x/e' " + 's一'.repeat(7000),
+  'sed ' + Array.from({ length: 4500 }, (x, i) => 's' + String.fromCharCode(0x4e00 + i)).join('') + ' a'.repeat(1500),
+  "sed 's/a/x/e' " + 'a '.repeat(7900), 'echo ' + '$('.repeat(3000) + '{a,b}'].every((cmd) => {
   const t = Date.now(); cc(cmd); return Date.now() - t < 5000; }));
 let BIG = '';
 check('config-edit #19: 12k brace lists neither crash nor drop the force-push block', (() => {

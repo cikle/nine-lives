@@ -998,9 +998,11 @@ function makeGuard(cwd) {
     const cmd0 = (s) => s.find((x) => !KEYWORDS.test(x)) || ''; // "do printf x" -> printf
     // sed runs a shell with the e command or the e flag of s///; gh alias/extension run programs; crontab installs a schedule
     // an e after an address character (1e, /a/e, /a/Ie, $e, !e, ;e, {e) or at the start of a script: may be the e command
-    // GNU sed takes any character but backslash and newline as the s delimiter, letters included (sxaxbxe)
-    const sedExec = (s) => s.some((a) => /(^|[\d$/!}IM;{\s,])e/.test(a) || /(^|[;\n{])[^;\n{]*?s([^\\\n])(?:\\.|(?!\2)[^\\])*\2(?:\\.|(?!\2)[^\\])*\2[gpiImMw\d]*e/.test(a));
-    const noCode = (s) => {
+    // GNU sed takes any single-byte character but backslash and newline as the s delimiter, letters included (sxaxbxe).
+    // Both checks run once per segment (memo): they are called for every word.
+    const memo = (f) => { const m = new Map(); return (s) => { if (!m.has(s)) m.set(s, f(s)); return m.get(s); }; };
+    const sedExec = memo((s) => s.some((a) => /(^|[\d$/!}IM;{\s,])e/.test(a) || /(^|[;\n{])[^;\n{]*?s([ -[\]-~])(?:\\.|(?!\2)[^\\])*\2(?:\\.|(?!\2)[^\\])*\2[gpiImMw\d]*e/.test(a)));
+    const noCode = memo((s) => {
       const c = cmd0(s);
       if (!c || s.every((x) => KEYWORDS.test(x) || /^[A-Za-z_]\w*=/.test(x))) return true;
       if (!NO_CODE.has(c)) return false;
@@ -1009,9 +1011,9 @@ function makeGuard(cwd) {
       if (c === 'crontab') { const a = s.slice(s.indexOf(c) + 1); return a.length > 0 && a.every((x) => x === '-l'); } // only lists; bare crontab reads stdin
       if (c === 'sort') return !s.some((a) => a.startsWith('--compress-prog')); // runs a program
       return true;
-    };
-    const parts = []; const srcs = []; // split() of the command and of every $(...) in it, and their text
-    const collect = (s, depth) => { if (depth > 5) { srcs.push(null); return; } const p = split(s); parts.push(p); srcs.push(s); p.subs.forEach((x) => collect(x, depth + 1)); };
+    });
+    const parts = []; // split() of the command and of every $(...) in it
+    const collect = (s, depth) => { if (depth > 5) return; const p = split(s); parts.push(p); p.subs.forEach((x) => collect(x, depth + 1)); };
     collect(scan.ok ? scan.code : src, 0);
     const allSegs = parts.flatMap((p) => p.segs);
     const runsCode = !scan.ok || !allSegs.every(noCode);
@@ -1022,16 +1024,22 @@ function makeGuard(cwd) {
     // the words inside a quoted code string: x=, quotes and backslashes off ("glob('nine-lives.j*')" -> nine-lives.j*)
     // for a sed that runs commands, also cut at every character that may be an s delimiter: s/a/echo x > nine-lives.j*/e,
     // s~a~..~e, sxaxx..xe (#17)
+    // Fields and delimiters come from the whole segment joined by newlines, as sed joins its -e scripts.
+    const sedParts = memo((s) => {
+      const args = s.slice(s.indexOf('sed') + 1); const t = args.join('\n');
+      // the fields of each s command, read left to right like sed does, in each argument and in all of them joined
+      const fields = [...args, t].flatMap((a) => [...a.matchAll(/s([ -[\]-~])((?:\\.|(?!\1)[^\\])*)\1((?:\\.|(?!\1)[^\\])*)\1/g)])
+        .flatMap((m) => words(`${m[2]} ${m[3]}`.replace(/\\(.)/g, '$1').replace(/['"\\]/g, ' ')));
+      // every possible delimiter, each one alone ("." must not cut nine-lives.j*); ASCII only, so at most 95
+      return { fields, delims: [...new Set([...t.matchAll(/s([ -[\]-~])/g)].map((m) => m[1]))] };
+    });
     const inner = (w, s) => {
       const ws = words(w.replace(/^[A-Za-z_]\w*=/, '').replace(/['"\\]/g, ' '));
       if (cmd0(s) !== 'sed' || !sedExec(s)) return ws;
-      // the fields of each s command, read left to right like sed does, plus the words cut at each possible delimiter
-      const fields = [...w.matchAll(/s([^\\\n])((?:\\.|(?!\1)[^\\])*)\1((?:\\.|(?!\1)[^\\])*)\1/g)].flatMap((m) => words(`${m[2]} ${m[3]}`.replace(/\\(.)/g, '$1').replace(/['"\\]/g, ' ')));
-      // each one alone ("." must not cut nine-lives.j*); ASCII only, so at most 94 extra passes
-      const delims = new Set([...w.matchAll(/s([!-[\]-~])/g)].map((m) => m[1]));
-      return ws.concat(fields, ...[...delims].map((d) => ws.flatMap((x) => x.split(d))));
+      return ws.concat(...sedParts(s).delims.map((d) => ws.flatMap((x) => x.split(d))));
     };
-    const globHit = parts.some((p) => p.outs.some((w, k) => p.outs.g[k] && globTok(w)) || p.segs.some((s) => s.some((w, k) => counts(s, k) && inner(cronless(s, w), s).some(globTok))))
+    const sedHit = (s) => cmd0(s) === 'sed' && sedExec(s) && sedParts(s).fields.some(globTok);
+    const globHit = parts.some((p) => p.outs.some((w, k) => p.outs.g[k] && globTok(w)) || p.segs.some((s) => sedHit(s) || s.some((w, k) => counts(s, k) && inner(cronless(s, w), s).some(globTok))))
       || (scan.ok && runsCode && scan.bodies.some((b) => words(b.text.replace(/['"\\]/g, ' ')).some(globTok)));
     // a .claude folder itself, its settings/hooks/plugins, or a path in it the text does not fully show ($x, *, .., {a,b})
     const claudeTok = (w) => {
@@ -1044,41 +1052,57 @@ function makeGuard(cwd) {
     // "lives" + "json" in any order also catches names built from pieces (${a}e-lives.json, nin{e}-lives.json, $(echo ne)-lives.json).
     // A name like nine-lives.log or nine-lives-notes.md before a space or the end is not a config name, so it does not count.
     // brace lists build words the text does not show (.nine-l{i,}ves.js{o,}n, ~/.c{l,}aude): their expansions count too (#13)
-    // Quoted braces are plain text in bash (JSON payloads) and are taken out first; each $(..) and `..` is read on its
-    // own (srcs). null = not sure: an unquoted list holds a quote, escape, $ or word break before its first }, or there
-    // are over 256 lists. Not sure, or over 4096 words in all, counts as a config name.
-    const braceSrc = (s) => {
-      let out = ''; let q = null; let n = 0;
+    // braceSrc: the text bash runs brace expansion on. Quoted text, an escaped character, $(..) and `..` stay inside
+    // their word as plain characters (_), so a list item like "a b", \}, $(x) or $'..' is one literal item, as in bash.
+    // The inside of each $(..) and `..` is read on its own (into more). null: over 4 levels deep.
+    const lit = (t) => t.replace(/[{},\s;|&<>()]/g, '_');
+    const closeAt = (s, i, end) => { // index of the ) or ` that closes at i, skipping quotes and escapes
+      let d = 1; let q = null;
+      for (let j = i; j < s.length; j++) {
+        const c = s[j];
+        if (q === "'") { if (c === "'") q = null; continue; }
+        if (c === '\\') { j++; continue; }
+        if (q === '"') { if (c === '"') q = null; continue; }
+        if (c === "'" || c === '"') q = c;
+        else if (end === '`' && c === '`') return j;
+        else if (end === ')' && c === '(') d++;
+        else if (end === ')' && c === ')' && --d === 0) return j;
+      }
+      return s.length;
+    };
+    const braceSrc = (s, more, depth) => {
+      if (depth > 4) return null;
+      let out = ''; let q = null;
       for (let i = 0; i < s.length; i++) {
         const c = s[i];
         if (q === "'" || q === "$'") {
-          if (q === "$'" && c === '\\') { i++; continue; } // in $'..' a \' does not end it
-          if (c === "'") q = null; else out += '{},'.includes(c) ? '_' : c;
+          if (q === "$'" && c === '\\') { out += '_'; i++; continue; } // in $'..' a \' does not end it
+          if (c === "'") q = null; else out += lit(c);
           continue;
         }
-        if (c === '\\') { out += s.slice(i, i + 2); i++; continue; }
-        if (c === '`') { const j = s.indexOf('`', i + 1); i = j < 0 ? s.length : j; out += ' '; continue; }
-        if (c === '$' && s[i + 1] === '(') { // same paren count as split()
-          let d = 1; let j = i + 2;
-          while (j < s.length && d > 0) { if (s[j] === '(') d++; else if (s[j] === ')') d--; j++; }
-          i = j - 1; out += ' '; continue;
+        if (c === '\\') { out += lit(s[i + 1] || ''); i++; continue; }
+        if (c === '`' || (c === '$' && s[i + 1] === '(')) {
+          const a = c === '`' ? i + 1 : i + 2; const j = closeAt(s, a, c === '`' ? '`' : ')');
+          const sub = braceSrc(s.slice(a, j), more, depth + 1); if (sub === null) return null;
+          more.push(sub); out += '_'; i = j; continue;
         }
-        if (q === '"') { if (c === '"') q = null; else out += '{},'.includes(c) ? '_' : c; continue; }
+        if (q === '"') { if (c === '"') q = null; else out += lit(c); continue; }
         if (c === '$' && s[i + 1] === "'") { q = "$'"; i++; continue; }
         if (c === "'" || c === '"') { q = c; continue; }
-        // not ${x} and not a { cmd; } group: a list cannot start with a word break
-        if (c === '{' && s[i - 1] !== '$' && /\S/.test(s[i + 1] || ' ')) {
-          if (++n > 256) return null;
-          const e = s.indexOf('}', i); const body = s.slice(i + 1, e < 0 ? s.length : e);
-          if (/,|\.\./.test(body) && /[\\"'$`\s;|&<>()]/.test(body)) return null;
-        }
         out += c;
       }
       return out;
     };
+    // the words bash expands braces in: the command, heredoc bodies and quoted words that run as code (bash -c '..',
+    // echo '..' | sh). Over 4096 words in all, or a word that cannot be expanded cheaply, counts as a config name.
     const bx = [];
-    const bxAdd = (ws) => ws.every((w) => { if (!w.includes('{') || !/,|\.\./.test(w)) return true; const e = braceWords(w); return !!e && bx.push(...e) <= 4096; });
-    if (!srcs.every((s) => { if (s === null) return false; const b = scan.ok ? braceSrc(s) : (s.includes('{') && /,|\.\./.test(s) ? null : ''); return b !== null && bxAdd(words(b.replace(/\\/g, ''))); })) bx.push('.nine-lives.json');
+    const bxAdd = (t) => {
+      const more = []; const b = braceSrc(t, more, 0); if (b === null) return false;
+      return [b, ...more].every((x) => words(x).every((w) => { if (!w.includes('{') || !/,|\.\./.test(w)) return true; const e = braceWords(w); return !!e && bx.push(...e) <= 4096; }));
+    };
+    const codeTexts = [scan.ok ? scan.code : src, ...(scan.ok && runsCode ? scan.bodies.map((b) => b.text) : []),
+      ...parts.flatMap((p) => p.segs.flatMap((s) => s.filter((w, k) => w.includes('{') && counts(s, k))))];
+    if (!codeTexts.every(bxAdd)) bx.push('.nine-lives.json');
     const livesText = [norm, ...bx].join(' ').replace(/lives[\w-]*\.(?!j)[a-z0-9]{1,5}(?=$|[\s;|&<>])/gi, '');
     const livesHit = /lives/i.test(livesText) && /json/i.test(livesText);
     const forget = /guard\.js\W+config\W+forget/.test(norm);
