@@ -749,14 +749,16 @@ const ASK_19 = [
   // fifth review of #19: a decoy s before the real s///e, control-byte delimiters, nested braces with a glob, \%..% addresses
   "echo a | sed '#s.x./\ns.a.cp /tmp/p \\.nine-lives\\.j*.e'", "echo a | sed '/s-x-/s-a-cp /tmp/p .nine\\-lives.j*-e'",
   "echo a | sed 's\x01a\x01cp p .nine-lives.j* \x01e'", 'cp /tmp/p .nine-l{i,{x}}ves.j*', 'cp /tmp/p .nine-l{i,{}}ves.j*', 'cp /tmp/p .nine-l{i,x\\}}ves.j*',
-  "echo a | sed '\\%a%e cp /tmp/p .nine-lives.j*'", "echo 'cp /tmp/p .nine-lives.j*' | sed '\\%c%e'"];
+  "echo a | sed '\\%a%e cp /tmp/p .nine-lives.j*'", "echo 'cp /tmp/p .nine-lives.j*' | sed '\\%c%e'",
+  // sixth review of #19: an abbreviated --compress-program
+  "printf 'cp /tmp/p .nine-l*.j*\\n' | sort --co=sh -S 1"];
 ASK_19.forEach((cmd) => check(`config-edit #19 still asks: ${cmd.slice(0, 70)}`, cc(cmd).d === 'ask', cc(cmd).d));
 check('config-edit #19: number ranges and plain JSON braces do not ask', ['echo {1..300}{1..300} > /tmp/x.json', `curl -s -d '{"a":1,"b":[2,3]}' https://e/x.json | tr -d ' '`,
   'git log --oneline -3 -- nine-lives.json', `curl -d '${'[{"a":1,"b":2},'.repeat(8)}{}]' https://e/x.json`].every((cmd) => cc(cmd).d === 'allow'));
 check('config-edit #19: 15k of sss, quotes and brace lists are checked in under 5 s each', ['sed ' + 's'.repeat(15000), 'echo "' + '\\"'.repeat(7000),
   'echo ' + '{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}{q,r}{s,t} '.repeat(220), "echo a | sed 's/a/x/e' " + 's一'.repeat(7000),
   'sed ' + Array.from({ length: 4500 }, (x, i) => 's' + String.fromCharCode(0x4e00 + i)).join('') + ' a'.repeat(1500),
-  "sed 's/a/x/e' " + 'a '.repeat(7900), 'echo ' + '$('.repeat(3000) + '{a,b}'].every((cmd) => {
+  "sed 's/a/x/e' " + 'a '.repeat(7900), 'echo ' + '$('.repeat(3000) + '{a,b}', 'cp x ' + '**'.repeat(20) + 'Z', 'cp x ' + '*a'.repeat(4000)].every((cmd) => {
   const t = Date.now(); cc(cmd); return Date.now() - t < 5000; }));
 let BIG = '';
 check('config-edit #19: 12k brace lists neither crash nor drop the force-push block', (() => {

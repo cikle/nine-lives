@@ -975,6 +975,7 @@ function makeGuard(cwd) {
     // A glob that can match a config name counts, wherever it points: as a shell glob or as a find -name / rsync
     // pattern, and its folder can be a symlink made earlier in the same command (no folder-based exemption).
     const globCan = (g, names) => {
+      if ((g.match(/\*/g) || []).length > 8) return true; // each * is a .* and many of them backtrack for minutes
       try { const re = new RegExp('^' + globRe(g.replace(/\[[^\]]*\]/g, '?'), false) + '$', 'i'); return names.some((n) => re.test(n)); } catch (e) { return true; }
     };
     // braces alone ({} in find -exec, JSON) are not a glob, as before; with a glob, a brace list counts like "*".
@@ -1012,7 +1013,7 @@ function makeGuard(cwd) {
       if (c === 'sed') return !sedExec(s) && !s.some((a) => /^-[a-zA-Z]*f|^--file/.test(a)); // -f: the script (and its e) is elsewhere
       if (c === 'gh') return !/^(alias|extension|ext)$/.test(s[s.indexOf(c) + 1] || '');
       if (c === 'crontab') { const a = s.slice(s.indexOf(c) + 1); return a.length > 0 && a.every((x) => x === '-l'); } // only lists; bare crontab reads stdin
-      if (c === 'sort') return !s.some((a) => a.startsWith('--compress-prog')); // runs a program
+      if (c === 'sort') return !s.some((a) => a.startsWith('--co')); // --compress-program (any abbreviation) runs a program
       return true;
     });
     const parts = []; // split() of the command and of every $(...) in it
