@@ -569,7 +569,7 @@ const BASH_ASK = ['echo {} > .claude/nine-lives.json', 'echo "{}" >> ~/.claude/n
   'a=nine; b=lives; echo x > .$a-$b.json',
   // names joined inside an interpreter (review finding on PR #4)
   `python3 -c "a='nine-lives'; open(a+'.json','w').write('{}')"`, `python3 -c "open('nine-lives' + '.json','w').write('{}')"`,
-  `python3 -c "open('/home/recon/.claude/nine-lives' + '.json','w')"`, `node -e "require('fs').writeFileSync(['nine-lives','.json'].join(''),'x')"`,
+  `python3 -c "open('/home/u/.claude/nine-lives' + '.json','w')"`, `node -e "require('fs').writeFileSync(['nine-lives','.json'].join(''),'x')"`,
   `perl -e "open(F,'>','nine-lives'.'.json')"`,
   // second review on PR #4: names without a literal ".json" must ask, as on main
   `python3 -c "open('nine-lives.' 'json','w').write('{}')"`, `python3 -c "open('nine-lives.%s' % 'json','w').write('{}')"`,
@@ -601,10 +601,10 @@ BASH_ASK.forEach((cmd) => { const r = cc(cmd); check(`bash config write asks: ${
 const REAL_FALSE = ['gh pr view 10 -R Cikle/nine-lives --json state,mergeCommit -q .state',
   'gh issue list -R Cikle/nine-lives --state all --json number,title,state',
   'gh pr view 9 -R Cikle/nine-lives --json state,mergeCommit --jq ".state + \\" \\" + .mergeCommit.oid"', 'gh repo view Cikle/nine-lives --json visibility,description',
-  'sqlite3 -readonly /srv/recon/projects/clove/data/basepump-paper.db "SELECT delay, status, why, exit_sim, count(*), round(avg(net),3) FROM trades GROUP BY 1,2,3,4"',
+  'sqlite3 -readonly /srv/work/projects/proj/data/app.db "SELECT delay, status, why, count(*), round(avg(net),3) FROM trades GROUP BY 1,2,3,4"',
   `python3 -I -c "import sqlite3; c=sqlite3.connect('file:/srv/x/bp-copy.db?mode=ro', uri=True); print(c.execute('select status, count(*) from guarded group by 1').fetchall())"`,
-  'git branch --show-current && echo "---CACHED---" && git diff --cached --name-only && echo "---STATUS (head)---" && git status --short | head -20 && grep -n "urlopen\\|def send" w.py 2>/dev/null; echo "---FILES---"; ls x.py 2>&1; find . -name clove-dc.sh -not -path "./.git/*" 2>/dev/null | head -3',
-  'cd /srv/recon/scratch/stackeval; ls cursor/src/pstack cursor/src/pstack/* | head', 'ls src/*.json', 'cat .claude/*.json', 'git --no-pager log -1 -- .claude/nine-lives.json',
+  'git branch --show-current && echo "---CACHED---" && git diff --cached --name-only && echo "---STATUS (head)---" && git status --short | head -20 && grep -n "urlopen\\|def send" w.py 2>/dev/null; echo "---FILES---"; ls x.py 2>&1; find . -name proj-dc.sh -not -path "./.git/*" 2>/dev/null | head -3',
+  'cd /srv/work/scratch/stackeval; ls cursor/src/pstack cursor/src/pstack/* | head', 'ls src/*.json', 'cat .claude/*.json', 'git --no-pager log -1 -- .claude/nine-lives.json',
   'git -C /x/nine-lives branch --show-current', 'echo "see nine-lives.json" | head -1'];
 REAL_FALSE.forEach((cmd) => check(`config-edit no longer asks: ${cmd.slice(0, 70)}`, cc(cmd).d === 'allow', cc(cmd).reason.slice(0, 80)));
 // must still ask: #6 gaps now closed, glob tricks that reach a config, and the read-only shapes' limits
@@ -643,26 +643,26 @@ check('config-edit: >&2 and 2>/dev/null still read-only', cc('cat .claude/nine-l
 // nine-lives#15: the 12 Dec asks from ~/.claude/nine-lives.log (shortened, same shapes). None can write a config target.
 const REPLAY_1212 = [
   "python3 - <<'EOF'\np='scripts/reset.sh'; s=open(p).read()\nfn='''# Full restart: a running claude never loads new plugins (nine-lives ran\n# unguarded). /exit, then start again.\nrestart_rc() {\n  for i in $(seq 60); do sleep 2; [ \"$(tmux display -p -t rc '#{pane_current_command}')\" = bash ] && break; done\n}'''\nopen(p,'w').write(s.replace('x', fn))\nEOF\nbash -n scripts/reset.sh && grep -n \"restart\\|case\" scripts/reset.sh",
-  'f=$(ls -t logs/recon-*.log | head -1); grep -iE "^\\| *[a-z.]+ *\\|.*\\|" $f | tail -14; crontab -l | grep -v "job-x" | crontab - && crontab -l | grep -c triage',
+  'f=$(ls -t logs/main-*.log | head -1); grep -iE "^\\| *[a-z.]+ *\\|.*\\|" $f | tail -14; crontab -l | grep -v "job-x" | crontab - && crontab -l | grep -c triage',
   'cd /srv/x/services 2>/dev/null && grep -rhoE "[A-Z_]*(RPC|BASE)[A-Z_]*(URL|RPC|WS)[A-Z_]*" --include=*.py --include=*.ts . 2>/dev/null | sort | uniq -c | sort -rn | head -15; grep -rlE "flashblock|preconf" . 2>/dev/null | head',
   `cd /tmp; for u in https://mainnet.base.org https://base.drpc.org; do printf "%s " $u; curl -s -m 8 -o /dev/null -w "%{http_code} %{time_total}\\n" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' $u; done`,
   `curl -s -m 8 -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_getBlockByNumber","params":["pending",false]}' https://mainnet.base.org | grep -oE '"(number|timestamp)":"[^"]*"'`,
   `A=0xabc; R=https://rpc.example; eth=$(curl -s $R -H 'content-type: application/json' -d "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"eth_getBalance\\",\\"params\\":[\\"$A\\",\\"latest\\"]}" | python3 -c "import sys,json;print(int(json.load(sys.stdin)['result'],16)/1e18)"); echo "ETH $eth"`,
-  `cd /srv/recon; gh issue comment 629 -R someone/clove -b "Funded 12 Dec." | tail -1; sed -i 's|^- Base pump (clove#629).*|- Base pump: funded.|' notes/waiting.md; grep -c 'funded' notes/waiting.md`,
-  `f=/home/u/.claude/projects/-srv-recon/memory/style.md; sed -i '/^- 12 Dec: never/d' $f; echo "- 12 Dec: run everything myself. **Why:** he is on his phone." >> $f; tail -1 $f | cut -c1-60`,
-  `cd /srv/recon; echo "- 12 Dec: GO for LIVE \\$10/trade (-\\$100 cap), swap USDC->ETH." | tee -a notes/decisions.md >> notes/handoff.md; gh issue comment 629 -R someone/clove -b "GO \\$10/trade." | tail -1; sed -i 's|^- Base pump live pilot (clove#629).*|- Base pump live: go given; Recon goes live when all checks pass. Nothing to do.|' notes/waiting.md`,
+  `cd /srv/work; gh issue comment 629 -R someone/proj -b "Done 12 Dec." | tail -1; sed -i 's|^- Release (proj#629).*|- Release: funded.|' notes/waiting.md; grep -c 'Done' notes/waiting.md`,
+  `f=/home/u/.claude/projects/-srv-work/memory/style.md; sed -i '/^- 12 Dec: never/d' $f; echo "- 12 Dec: run everything myself. **Why:** he is on his phone." >> $f; tail -1 $f | cut -c1-60`,
+  `cd /srv/work; echo "- 12 Dec: GO for the 1.2 release." | tee -a notes/decisions.md >> notes/handoff.md; gh issue comment 629 -R someone/proj -b "GO." | tail -1; sed -i 's|^- Release 1.2 (proj#629).*|- Release live: go given; the agent goes live when all checks pass. Nothing to do.|' notes/waiting.md`,
   "cat > scripts/mem-watch.sh <<'EOF'\n#!/bin/bash\n# Logs any git process over 2 GB RSS.\nps -eo pid,rss,args --no-headers | awk '$3 ~ /(^|\\/)git$/ && $2 > 2000000' | while read -r pid rss args; do\n  echo \"$(date '+%F %T') pid=$pid rss=$((rss/1024))MB\"\ndone >> logs/mem-watch.log\nEOF\nchmod +x scripts/mem-watch.sh && (crontab -l; echo \"* * * * * /srv/x/mem-watch.sh\") | crontab - && crontab -l | grep -c mem-watch",
   `grep '"decision":"ask"' ~/.claude/nine-lives.log | tail -8 | python3 -c "\nimport sys,json\nfor l in sys.stdin:\n  d=json.loads(l); print(d['ts'][11:19], d['rule'])"`,
   'd=$(ls -d ~/.claude/plugins/cache/*/nine-lives/*/ 2>/dev/null | tail -1); echo $d; grep -rn "config-edit" $d --include=*.js --include=*.md 2>/dev/null | grep -v test | head -8 | cut -c1-220',
-  `cd /srv/recon; gh issue create -R someone/nine-lives -t "config-edit asks too often" -b "Goal: ask only when the command can WRITE a real config target (nine-lives.json, settings*.json, hooks, plugin dirs); make it configurable ('config-edit': 'ask'|'warn'|'deny')." | tail -1`,
-  "cd /srv/recon; cat > tasks/job-x.md <<'EOF'\n# Job: narrow the config-edit ask\n\nGoal: ask only when a command can WRITE nine-lives.json, Claude settings*.json, hooks. Make it configurable (`\"config-edit\": \"ask\"|\"warn\"|\"deny\"`).\nEOF\necho \"- 12 Dec: after the fix remove the config-edit line from nine-lives.json.\" >> notes/handoff.md",
+  `cd /srv/work; gh issue create -R someone/nine-lives -t "config-edit asks too often" -b "Goal: ask only when the command can WRITE a real config target (nine-lives.json, settings*.json, hooks, plugin dirs); make it configurable ('config-edit': 'ask'|'warn'|'deny')." | tail -1`,
+  "cd /srv/work; cat > tasks/job-x.md <<'EOF'\n# Job: narrow the config-edit ask\n\nGoal: ask only when a command can WRITE nine-lives.json, Claude settings*.json, hooks. Make it configurable (`\"config-edit\": \"ask\"|\"warn\"|\"deny\"`).\nEOF\necho \"- 12 Dec: after the fix remove the config-edit line from nine-lives.json.\" >> notes/handoff.md",
   // plain reads and unrelated writes near config names
   'cat ~/.claude/settings.json | head -5', 'echo x >> ~/.claude/projects/p/memory/m.md', 'ls ~/.claude/plugins > /tmp/list.txt',
   'tail -3 ~/.claude/nine-lives.log | python3 -c "import json"', 'f=$(ls ~/.claude/plugins); grep -c x $f', 'gh issue comment 1 -R a/nine-lives -b "see nine-lives.json"',
   "cat > /tmp/notes.md <<'EOF'\nset {\"rules\":{\"config-edit\":\"warn\"}} in ~/.claude/nine-lives.json\nEOF"];
 REPLAY_1212.forEach((cmd) => check(`config-edit #15 allows: ${cmd.slice(0, 70)}`, cc(cmd).d === 'allow', cc(cmd).reason.slice(0, 80)));
 // must ask: writes to settings, hooks and plugins, and the limits of the new heredoc, comment, $ and redirect handling
-const ASK_15 = [`cd /srv/recon/.claude && python3 -c "\nimport json;p='settings.local.json';s=json.load(open(p))\njson.dump(s,open(p,'w'),indent=2)"`,
+const ASK_15 = [`cd /srv/work/.claude && python3 -c "\nimport json;p='settings.local.json';s=json.load(open(p))\njson.dump(s,open(p,'w'),indent=2)"`,
   'cp /tmp/x ~/.claude/settings.json', 'echo 1 >> .claude/settings.local.json', "sed -i 's/a/b/' ~/.claude/hooks/x.sh", 'mv ~/.claude/plugins/x /tmp/',
   'tee ~/.claude/settings.json < /tmp/x', "cat > .claude/nine-lives.json <<'EOF'\n{}\nEOF", "cat <<'EOF' > .claude/settings.json\nx\nEOF",
   'cat > /tmp/x <<EOF\n$(cp /tmp/y .claude/nine-lives.json)\nEOF', 'echo `x # `; echo 1 > .claude/settings.json', 'echo 1 # x\necho 2 > ~/.claude/settings.json',
@@ -699,10 +699,10 @@ const ASK_15 = [`cd /srv/recon/.claude && python3 -c "\nimport json;p='settings.
   "printf '1e echo x > nine-lives.j*\\n' > /tmp/s.sed; sed -f /tmp/s.sed /tmp/x", "sed -f /dev/stdin /tmp/x <<'EOF'\n1e echo x > nine-lives.j*\nEOF",
   "sed --file=/dev/stdin /tmp/x <<'EOF'\n1e echo x > nine-lives.j*\nEOF", "cat > /tmp/s.sed <<'EOF'\n1e echo x > nine-lives.j*\nEOF\nsed -nf /tmp/s.sed /tmp/x"];
 ASK_15.forEach((cmd) => check(`config-edit #15 still asks: ${cmd.slice(0, 70)}`, cc(cmd).d === 'ask', cc(cmd).d));
-// nine-lives#19: read-only commands that warned in Recon's session on 12 Dec (bypass mode), plus close relatives
+// nine-lives#19: read-only commands that warned in a dogfood session on 12 Dec (bypass mode), plus close relatives
 const READ_19 = [
-  `cd /srv/recon/projects/clove && ls ops | head -80 | tr '\\n' ' '; echo; ls services services/* -d | tr '\\n' ' '; echo; grep -il "backtest\\|paper\\|promot" docs/*.md 2>/dev/null | head; ls docs | head -30 | tr '\\n' ' '`,
-  'cd /srv/recon/projects/nine-lives/repo && git diff --stat; git show origin/main:.claude-plugin/plugin.json; git log origin/main --oneline -6; git show origin/main:README.md | head -60; git show origin/main:skills/nine-lives/SKILL.md | head -8; gh release list -L 3',
+  `cd /srv/work/projects/proj && ls ops | head -80 | tr '\\n' ' '; echo; ls services services/* -d | tr '\\n' ' '; echo; grep -il "backtest\\|paper\\|promot" docs/*.md 2>/dev/null | head; ls docs | head -30 | tr '\\n' ' '`,
+  'cd /srv/work/projects/nine-lives/repo && git diff --stat; git show origin/main:.claude-plugin/plugin.json; git log origin/main --oneline -6; git show origin/main:README.md | head -60; git show origin/main:skills/nine-lives/SKILL.md | head -8; gh release list -L 3',
   "head -15 scripts/agent-after.sh | grep -v '^$'",
   'ls src/* | sort | uniq -c | sort -rn | nl', 'ls src/* | sort -u', 'basename x/nine-lives.json; dirname x/nine-lives.json', 'ls src/*; true',
   'gh release view v1 -R a/nine-lives --json tagName', 'gh run list -R a/nine-lives --json status', 'gh run view 1 -R a/nine-lives --log | tail',
