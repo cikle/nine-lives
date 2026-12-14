@@ -105,11 +105,11 @@ The default column is the `balanced` preset. Ids are what you use in the config.
 | `history-rewrite` | block | Breaks every clone | `git rebase` on main, `filter-branch`, `filter-repo`, `update-ref -d`, `reflog expire`, BFG |
 | `reset-hard` | block | Deletes uncommitted work for good | `git reset --hard` |
 | `clean` | block | Deletes untracked files for good | `git clean -f`. A dry run (`-n`) is allowed |
-| `branch-delete` | block | Can lose unmerged commits | `git branch -D`, `-d -f` |
+| `branch-delete` | block | Can lose unmerged commits | `git branch -D`, `-d -f`. Allowed when every named branch is fully merged into its upstream or into `main`/`master` (local or `origin/`), checked read-only, and nothing earlier in the command can add commits or move refs (only `cd` and git commands like `checkout`, `fetch`, `pull`, `worktree` may come first, without `-B`, `-C`, `-M`, `-m`, `-f`, `--force-create`, `--prune`, `--rebase` or a `x:y` refspec; never with `--git-dir`, `--work-tree` or a `GIT_*=` prefix). `main`, `master` and your protected branches are never allowed |
 | `discard-changes` | block | Overwrites uncommitted work | `checkout .`, `checkout -f`, `restore .`, and `checkout [<commit>] [--] <file>` / `restore <file>`, only when those files have uncommitted changes (a clean file passes). `--pathspec-from-file` counts as `.`, and a `cd` earlier in the command is followed (after `cd "$D"` the file counts as dirty). `restore --staged` is allowed. Also `stash drop`, `stash clear`, and `worktree remove --force` on a worktree with uncommitted or untracked files |
 | `no-verify` | warn | Skips the project's own checks | `--no-verify` and `-n` on commit and push, and `core.hooksPath` changes |
 | `add-all` | ask | Blind adds commit `.env` files and build output | `git add -A`, `--all`, `.`, `*` |
-| `rm-rf` | block | A wrong path can wipe a machine | `rm -r` outside the project, on the project root, on `.git`, or on a path built from a variable. The same for `find` with `-delete` or `-exec rm` (the project root is a fine start point there) and the destination of `rsync --delete`. The temp directories (`$TMPDIR` and `/tmp`) are allowed unless your project lives in one, except a glob in the first folder below them (`/tmp/*`, `/tmp/tmux-*`, `/tmp/*/x`), which can hit other programs' files; Claude's own `/tmp/claude-*` is fine. An unset `$TMPDIR` counts as a variable (bash turns `$TMPDIR/home` into `/home`). A `cd` earlier in the command is followed; after a `cd` it cannot follow (`cd "$D"`), a relative path is blocked |
+| `rm-rf` | block | A wrong path can wipe a machine | `rm -r` outside the project, on the project root, on `.git`, or on a path built from a variable. The same for `find` with `-delete` or `-exec rm` (the project root is a fine start point there) and the destination of `rsync --delete`. The temp directories (`$TMPDIR` and `/tmp`) are allowed unless your project lives in one, except a glob in the first folder below them (`/tmp/*`, `/tmp/tmux-*`, `/tmp/*/x`), which can hit other programs' files; Claude's own `/tmp/claude-*` is fine. An unset `$TMPDIR` counts as a variable (bash turns `$TMPDIR/home` into `/home`). A `cd` earlier in the command is followed; after a `cd` it cannot follow (`cd "$D"`), a relative path is blocked. `rm -r` of a git-ignored path inside the git worktree it runs in (another worktree of the repo, say) is allowed unless it is that worktree's root or `.git`, a secret-type path, holds tracked files, a secret or a nested repo, or the worktree is your home folder |
 | `delete-outside` | warn | Git cannot bring back a file outside the project | Plain `rm`, `unlink` and `shred` of a literal path outside the project and the temp directory. Asks in `strict` |
 | `disk-wipe` | block | Erases a whole disk | `dd of=/dev/sdX`, `mkfs*`, `wipefs -a`, `shred /dev/...` |
 | `data-delete` | ask | Drops or empties a database | `DROP TABLE/DATABASE/SCHEMA`, `TRUNCATE` and `DELETE FROM` without `WHERE` passed to a SQL client (`psql`, `mysql`, `sqlite3`, ...), `dropdb`, `prisma migrate reset`, `supabase db reset`, `rails db:drop`, `redis-cli FLUSHALL` |
@@ -125,6 +125,7 @@ The default column is the `balanced` preset. Ids are what you use in the config.
 | `repo-visibility` | ask | Can publish private code | `gh repo edit --visibility` |
 | `pkill-pattern` | warn | Matches every process whose command line contains the text, so it can kill unrelated jobs | `pkill -f`, `pkill <pattern>`, `killall`. Safer: `pgrep -af <name>`, then `kill <PID>`. Asks in `strict` |
 | `outbound` | warn | Data sent to an unknown host can leak code or secrets | `curl` with `-d`, `--data*`, `-F`, `-T`, `--json` or `-X POST/PUT/PATCH/DELETE`; `wget --post-*`, `--body-*`, `--method`; httpie and `xh` with a method or body items; `python -c` and `node -e` code that posts. Only when the host is not in `outboundHosts`. Plain GETs are silent. Asks in `strict`. Warns every time, not once per session |
+| `cloud-bulk-copy` | warn | A bulk cloud transfer can run up egress and request bills | `aws s3 sync`, `aws s3 cp --recursive` or `--request-payer requester`, `gsutil -m cp/rsync` or `-r`, `gcloud storage cp -r`, `rclone copy/sync` to or from a remote without `--max-transfer`; and any of these copies inside a `for`/`while` loop or `xargs`. Dry runs are silent. Set a byte cap or a budget alert first |
 | `injection` | warn | Text in a page or file that gives orders to an AI can take over the session | Checks the output of WebFetch, WebSearch, Read and Bash after they run. See [Prompt injection](#prompt-injection). It never blocks; `off` switches it off |
 
 The guard looks inside `bash -c '...'`, `eval`, `$(...)`, backticks, `;` `&&` `|` chains, `sudo`/`env`/`command` prefixes, `/usr/bin/git` and `git -C dir`. Extra spaces and `\git` do not get past it.
@@ -205,7 +206,7 @@ In a run where nobody watches (a cron job, `claude -p`, a background agent), an 
 
 Who runs Claude Code with `--dangerously-skip-permissions` (bypassPermissions) or `--permission-mode dontAsk` does not expect prompts. In these two modes nine-lives never asks. Each `ask` becomes:
 
-- `warn` for config-edit and for the workflow rules: force-lease, push-main, commit-main, no-verify, add-all, config-alias, merge-gate, pkill-pattern, delete-outside, outbound.
+- `warn` for config-edit and for the workflow rules: force-lease, push-main, commit-main, no-verify, add-all, config-alias, merge-gate, pkill-pattern, delete-outside, outbound, cloud-bulk-copy.
 - `deny` for the rest: they lose data, publish code or hide a command (repo-visibility, data-delete, infra-delete, obfuscated, and the destructive git rules that only ask in the relaxed preset). The always-on rules (rm-rf, secrets, disk-wipe and the others a project file cannot switch off) are always denied.
 - `deny` for every rule with the strict preset.
 
@@ -247,8 +248,8 @@ The check scans the first 1 MB of an output and takes a few milliseconds on a 20
 
 | Preset | Destructive git | Secrets | `add-all`, `push-main` | The rest |
 |---|---|---|---|---|
-| `strict` | block | block | block | block, except `force-lease`, `merge-gate`, `repo-visibility`, `outbound` which ask, and `injection` which warns |
-| `balanced` (default) | block | block | ask | warn: `force-lease`, `commit-main`, `no-verify`, `pkill-pattern`, `outbound`, `injection`, `delete-outside`. Ask: `merge-gate`, `repo-visibility`, `data-delete`, `infra-delete`, `obfuscated` |
+| `strict` | block | block | block | block, except `force-lease`, `merge-gate`, `repo-visibility`, `outbound` which ask, and `injection` and `cloud-bulk-copy` which warn |
+| `balanced` (default) | block | block | ask | warn: `force-lease`, `commit-main`, `no-verify`, `pkill-pattern`, `outbound`, `injection`, `delete-outside`, `cloud-bulk-copy`. Ask: `merge-gate`, `repo-visibility`, `data-delete`, `infra-delete`, `obfuscated` |
 | `relaxed` | ask | block | warn / ask | warn. `force-push` and `push-main` ask |
 
 Run `/nine-lives` in Claude Code to see the merged config with the source of every value. `/nine-lives why <rule>` prints the reason for one rule and its mode in each preset. Environment variables still work: `NINE_LIVES_OFF=add-all,merge-gate claude`, `NINE_LIVES_PRESET=relaxed`, `NINE_LIVES_PROTECTED=main,release`.

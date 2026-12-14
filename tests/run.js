@@ -619,7 +619,8 @@ const STILL_ASK = ['GIT_PAGER="cp /tmp/x .claude/nine-lives.json" git show', 'gi
   'GH_PAGER=x gh pr view 1 -R a/nine-lives --json a', 'gh pr view 1 -R x/nine-lives --json a > .claude/nine-lives.json', 'gh pr checkout 1 -R x/nine-lives --json',
   'gh api repos/x/nine-lives --json', 'gh pr view 1 -R x/nine-lives --json a', 'cat nine-lives.json x', 'git diff --outp=x nine-lives.json',
   'git diff --output=.claude/nine-lives.json', 'git --git-dir=x show nine-lives.json', 'git branch -D nine-lives json', 'git branch -m nine-lives json',
-  'echo x | tee nine-lives.json', 'env cat nine-lives.json', 'X=1 cat nine-lives.json',
+  'echo x | tee nine-lives.json', 'env -i cat nine-lives.json', 'LD_PRELOAD=x cat nine-lives.json', 'RIPGREP_CONFIG_PATH=x rg a nine-lives.json',
+  'env GIT_PAGER=x git show nine-lives.json', 'X=1 env -S "cp /tmp/x nine-lives.json"',
   // review of this change (12 Dec): brace in the folder, dotglob built from pieces, cd behind a variable, find patterns
   "echo '{}' | tee ~/{.cl,x}aude/nine-lives.js?n", "echo '{}' | tee ./{.,x}claude/nine-lives.js?n",
   "x=dotg; y=lob; shopt -s $x$y; echo '{}' | tee ~/*/nine-lives.js?n", "shopt -s $'\\x64otglob'; echo '{}' | tee *nine-lives.js?n",
@@ -1125,6 +1126,92 @@ check('SessionStart warns the user about older sessions', (() => { try { const o
 check('SessionStart is silent when every session is newer', psRun([NEW], 'session') === '');
 check('SessionStart is silent without ps', cp.spawnSync(process.execPath, [GUARD, 'session'], { input: '{}', encoding: 'utf8', env: { ...env, PATH: '/nonexistent' } }).stdout === '');
 check('hooks.json runs the SessionStart check', JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'hooks', 'hooks.json'), 'utf8')).hooks.SessionStart[0].hooks[0].command.endsWith('guard.js" session'));
+
+// ---------- 0.4.5: four rule fixes from agent friction ----------
+// 1. git branch -D of a fully merged branch (into its upstream or main/master) is allowed; unmerged stays blocked
+const BD = repo('bd', null);
+const BARE = path.join(tmp, 'bd-remote.git');
+cp.execFileSync('git', ['init', '-q', '--bare', BARE], { env, stdio: 'ignore' });
+g(BD, 'remote', 'add', 'origin', BARE);
+const commitIn = (dir, f) => { fs.writeFileSync(path.join(dir, f), f + '\n'); g(dir, 'add', f); g(dir, 'commit', '-q', '-m', f); };
+g(BD, 'branch', 'at-main'); g(BD, 'push', '-q', 'origin', 'at-main');
+g(BD, 'switch', '-q', '-c', 'unmerged'); commitIn(BD, 'u.txt');
+g(BD, 'switch', '-q', '-c', 'pushed', 'main'); commitIn(BD, 'p.txt'); g(BD, 'push', '-q', '-u', 'origin', 'pushed');
+g(BD, 'switch', '-q', '-c', 'om', 'main'); commitIn(BD, 'o.txt'); g(BD, 'push', '-q', 'origin', 'om:main');
+g(BD, 'switch', '-q', '-c', 'ahead', 'pushed'); commitIn(BD, 'a2.txt'); g(BD, 'branch', '-q', '-u', 'origin/pushed');
+g(BD, 'switch', '-q', 'main');
+const bd = (cmd) => run('bash', { tool_name: 'Bash', tool_input: { command: cmd } }, BD);
+['git branch -D at-main', 'git branch -D pushed', 'git branch -D om', 'git branch -D at-main pushed om', 'git branch -d -f pushed', 'git branch --delete --force pushed',
+  'git checkout -q main && git branch -D pushed', 'git fetch -q && git pull --ff-only -q && git branch -D pushed', `git worktree prune; git -C ${BD} branch -D pushed`,
+  `cd ${BD} && git branch -D om`, 'git branch -D -r origin/at-main'].forEach((cmd) => { const r = bd(cmd); check(`branch-delete merged allowed: ${cmd}`, r.d === 'allow', `${r.d} ${r.reason.slice(0, 100)}`); });
+['git branch -D unmerged', 'git branch -D pushed unmerged', 'git branch -D ahead', 'git branch -D nope', 'git branch -d -f unmerged', 'git branch -D ../x', 'git branch -D',
+  'git commit -q -m x && git branch -D pushed', 'git merge -q unmerged; git branch -D pushed', 'make && git branch -D pushed', 'git branch -D $(echo pushed)',
+  'cd "$D" && git branch -D pushed', 'git cherry-pick unmerged && git branch -D om', 'bash -c "git commit -m x; git branch -D pushed"',
+  // review: main/master never pass (merged into their own copy), and ref movers before the delete count as writes
+  'git branch -D main', 'git branch -d -f main', 'git branch -D --force master', 'git branch -D -r origin/main',
+  'git checkout -B main HEAD~1; git branch -D at-main', 'git switch -C main HEAD~1; git branch -D om', 'git branch -f main HEAD~1; git branch -D at-main',
+  'git fetch -f . HEAD~1:refs/heads/main; git branch -D at-main', 'git fetch --prune && git branch -D pushed', 'git pull --rebase && git branch -D pushed',
+  'git remote remove origin; git branch -D om', 'git branch -D -r origin/pushed',
+  // second review: another repo named inline, -M / --force-create / worktree add -B before the delete
+  `GIT_DIR=${path.join(R.feat, '.git')} git branch -D om`, `env GIT_WORK_TREE=${R.feat} git branch -D om`, `git --git-dir=${path.join(R.feat, '.git')} branch -D om`,
+  `git --git-dir ${path.join(R.feat, '.git')} branch -D om`, 'git branch -M om main; git branch -D at-main', 'git branch -m om x; git branch -D at-main',
+  'git switch --force-create main HEAD~1; git branch -D om', `git worktree add -B main ${path.join(tmp, 'wtx')} HEAD~1; git branch -D om`].forEach((cmd) => {
+  const r = bd(cmd); check(`branch-delete unmerged/unsure still blocked: ${cmd}`, r.d === 'deny' && r.reason.includes('[branch-delete]'), `${r.d} ${r.reason.slice(0, 80)}`);
+});
+
+// 2. VAR=x and env prefixes: the inner command is judged, secret-like values stay out of the message
+['env FOO=1 git push -f origin feature-x', 'FOO=1 BAR=2 git reset --hard', 'env -S "git push -f"', "env -S'rm -rf /etc'", 'env --split-string="git reset --hard"', 'env -iS "rm -rf /etc"']
+  .forEach((cmd) => { const r = bash(cmd); check(`env prefix: inner command still judged: ${cmd}`, r.d === 'deny', r.d); });
+['env FOO=1 git status', 'FOO=1 ls', 'env A=1 B=2 npm test', 'NODE_ENV=test node x.js', 'env -u FOO ls'].forEach((cmd) => check(`env prefix alone allowed: ${cmd}`, bash(cmd).d === 'allow', bash(cmd).reason.slice(0, 80)));
+['X=1 cat nine-lives.json', 'env cat nine-lives.json', 'env X=1 cat .claude/nine-lives.json', 'LANG=C grep rules .claude/nine-lives.json', 'X=1 env Y=2 git status nine-lives.json']
+  .forEach((cmd) => check(`config-edit: a plain prefix no longer asks: ${cmd}`, cc(cmd).d === 'allow', cc(cmd).reason.slice(0, 80)));
+[['API_TOKEN=' + FAKE.generic + ' git push -f origin feature-x', FAKE.generic, 'API_TOKEN=*'], ['DB_PASSWORD=' + FAKE.pw + ' git reset --hard', FAKE.pw, 'DB_PASSWORD=*'],
+  ['X=' + FAKE.gh + ' git reset --hard', FAKE.gh, 'X=*']].forEach(([cmd, secret, shown]) => {
+  const r = bash(cmd); check(`env prefix: secret value kept out of the message: ${shown}`, r.d === 'deny' && !r.reason.includes(secret) && r.reason.includes(shown), r.reason.slice(-160));
+});
+check('env prefix: the hidden-value suggestion still matches as allowCommands', (() => {
+  const r = c('API_TOKEN=' + FAKE.generic + ' git reset --hard'); const m = /"allowCommands":\[("[^"]*")\]/.exec(r.reason);
+  if (!m) return false; put(CFG, { allowCommands: [JSON.parse(m[1])] }); const ok = c('API_TOKEN=' + FAKE.generic + ' git reset --hard').d === 'allow'; clear(); return ok;
+})());
+
+// 3. rm -rf of a git-ignored path inside the current git worktree (here a second worktree, outside the project root)
+const IG = repo('ig', null);
+fs.writeFileSync(path.join(IG, '.gitignore'), 'build/\ndata/\ncache/\nnested/\nforced/\n.env\nlog.txt\n');
+g(IG, 'add', '.gitignore'); g(IG, 'commit', '-q', '-m', 'ignore');
+const IGW = path.join(tmp, 'ig-wt');
+g(IG, 'worktree', 'add', '-q', '-b', 'igw', IGW);
+const mk = (rel, txt) => { const f = path.join(IGW, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, txt || 'x\n'); };
+mk('build/out/a.js'); mk('data/x.parquet'); mk('log.txt'); mk('cache/a.txt'); mk('cache/.env'); mk('.env'); mk('src/main.js'); mk('forced/keep.txt');
+g(IGW, 'add', 'src/main.js'); g(IGW, 'add', '-f', 'forced/keep.txt'); g(IGW, 'commit', '-q', '-m', 'src');
+fs.mkdirSync(path.join(IGW, 'nested')); g(path.join(IGW, 'nested'), 'init', '-q');
+const igr = (cmd, dir) => run('bash', { tool_name: 'Bash', tool_input: { command: cmd } }, dir || IGW, { CLAUDE_PROJECT_DIR: IG });
+['rm -rf build', 'rm -rf build/', 'rm -rf ./build/out', 'rm -r data', 'rm -rf build data', `rm -rf ${path.join(IGW, 'build')}`, 'rm -f log.txt', `cd ${IGW} && rm -rf build`]
+  .forEach((cmd) => { const r = igr(cmd); check(`rm ignored path in the worktree allowed: ${cmd}`, r.d === 'allow', `${r.d} ${r.reason.slice(0, 100)}`); });
+['rm -rf src', 'rm -rf .', 'rm -rf .git', 'rm -rf .env', 'rm -rf cache', 'rm -rf nested', 'rm -rf forced', 'rm -rf build/*', 'rm -rf $B/build', 'rm -rf build src',
+  'rm -rf ..', `rm -rf ${IG}`, 'cd "$D" && rm -rf build', 'rm -rf ~/build'].forEach((cmd) => {
+  const r = igr(cmd); check(`rm in the worktree still blocked: ${cmd}`, r.d === 'deny' && r.reason.includes('[rm-rf]'), `${r.d} ${r.reason.slice(0, 80)}`);
+});
+check('rm ignored path of another worktree from the main checkout still blocked', igr(`rm -rf ${path.join(IGW, 'build')}`, path.join(tmp, 'ig')).d === 'deny');
+// a home folder that is a git repo ignoring "*" (dotfiles) never counts
+const HR = repo('homerepo', null); fs.writeFileSync(path.join(HR, '.gitignore'), '*\n!.gitignore\n'); fs.mkdirSync(path.join(HR, 'stuff'));
+check('rm in a home-folder repo that ignores * still blocked', run('bash', { tool_name: 'Bash', tool_input: { command: 'rm -rf stuff' } }, HR, { CLAUDE_PROJECT_DIR: IG, HOME: HR }).d === 'deny');
+
+// 4. cloud-bulk-copy: warn by default, ask/block when set
+const cw = (cmd, x) => { const r = c(cmd, 'feat', x); return r.d === 'allow' && r.ctx.includes('[cloud-bulk-copy]') ? 'warn' : r.d; };
+['aws s3 cp --recursive data/ s3://b/x', 'aws s3 sync . s3://b', 'aws s3 cp s3://pub/x . --request-payer requester', 'aws --profile p s3 cp s3://b/k . --request-payer=requester',
+  'gsutil -m cp gs://b/dir .', 'gsutil -m rsync -r gs://b d', 'gsutil cp -r gs://b/d .', 'gcloud storage cp -r gs://b/d .', 'gcloud storage cp --recursive gs://b/d .', 'rclone copy s3:bucket/x ./x',
+  'rclone sync ./x gdrive:backup', 'for f in a b; do aws s3 cp $f s3://b/; done', 'while read f; do gsutil cp "$f" gs://b/; done < list', 'cat list | xargs -n1 -I{} aws s3 cp {} s3://b/',
+  'for k in a b; do rclone copy --max-transfer 1G r:$k .; done', 'sudo aws s3 sync . s3://b'].forEach((cmd) => check(`cloud-bulk-copy warns: ${cmd}`, cw(cmd) === 'warn', cw(cmd)));
+['aws s3 cp f s3://b/f', 'aws s3 ls s3://b --recursive', 'aws s3 sync . s3://b --dryrun', 'gsutil cp f gs://b/', 'gcloud storage ls -r gs://b', 'rclone copy --max-transfer 10G s3:b/x ./x',
+  'rclone copy ./a ./b', 'rclone ls s3:b', 'rclone copyto r:a/b.txt b.txt', 'for f in a b; do echo $f; done; aws s3 cp f s3://b/f', 'rclone sync --dry-run ./x r:y', 'rclone sync -n ./x r:y', 'gsutil -m rsync -n -r gs://b d']
+  .forEach((cmd) => check(`cloud-bulk-copy silent: ${cmd}`, cw(cmd) === 'allow', cw(cmd)));
+check('cloud-bulk-copy warns in strict and relaxed too', cw('aws s3 sync . s3://b', PRE('strict')) === 'warn' && cw('aws s3 sync . s3://b', PRE('relaxed')) === 'warn');
+put(CFG, { rules: { 'cloud-bulk-copy': 'ask' } });
+check('cloud-bulk-copy can be set to ask', c('aws s3 sync . s3://b').d === 'ask' && c('aws s3 sync . s3://b').reason.includes('byte cap'));
+put(CFG, { rules: { 'cloud-bulk-copy': 'block' } });
+check('cloud-bulk-copy can be set to block', c('rclone sync ./x r:y').d === 'deny');
+clear();
+check('cloud-bulk-copy set to ask only warns in bypass mode', (() => { put(CFG, { rules: { 'cloud-bulk-copy': 'ask' } }); const r = pmr('bypassPermissions', 'aws s3 sync . s3://b'); clear(); return r.d === 'allow' && r.ctx.includes('[cloud-bulk-copy]'); })());
 
 // Fail-open on garbage input
 const bad = cp.spawnSync('node', [GUARD, 'bash'], { input: 'not json', encoding: 'utf8' });

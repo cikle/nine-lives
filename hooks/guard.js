@@ -44,6 +44,7 @@ const RULES = {
   'delete-outside': ['It deletes a file outside the project, where git cannot bring it back.', 'ask', 'warn', 'warn'],
   'obfuscated': ['A command hidden behind $IFS or a decoded string cannot be checked by any guard.', 'block', 'ask', 'warn'],
   'outbound': ['Sending data to an unknown host can leak code or secrets, often because a web page told the AI to.', 'ask', 'warn', 'warn'],
+  'cloud-bulk-copy': ['A bulk cloud transfer can run up egress and request bills.', 'warn', 'warn', 'warn'],
   // checked after the tool ran, so it only ever adds a note: any mode except "off" acts as "warn"
   'injection': ['Text in a web page, file or command output that gives orders to an AI can take over the session.', 'warn', 'warn', 'warn'],
 };
@@ -56,7 +57,7 @@ const KEYS = ['preset', 'rules', 'bypass', 'protectedBranches', 'allowCommands',
 // bypassPermissions / dontAsk: nobody expects a prompt, so an "ask" becomes one of these (strict preset: all deny).
 // The rest of the ask rules become deny: they lose data, publish code or hide a command.
 const NO_PROMPT_MODES = ['bypassPermissions', 'dontAsk'];
-const NO_PROMPT_WARN = new Set(['force-lease', 'push-main', 'commit-main', 'no-verify', 'add-all', 'config-alias', 'merge-gate', 'pkill-pattern', 'delete-outside', 'outbound']);
+const NO_PROMPT_WARN = new Set(['force-lease', 'push-main', 'commit-main', 'no-verify', 'add-all', 'config-alias', 'merge-gate', 'pkill-pattern', 'delete-outside', 'outbound', 'cloud-bulk-copy']);
 const BYPASS_LEVELS = ['warn', 'deny', 'ask'];
 const ruleNames = () => Object.keys(RULES).concat('config-edit').join(', ');
 const DEFAULT_HOSTS = ['github.com', 'api.github.com', '*.anthropic.com', 'localhost'];
@@ -435,6 +436,8 @@ function makeGuard(cwd) {
   extraSecret = cfg.secretFiles; ignoreScan = cfg.ignorePaths;
   const branches = {}; // branch changes made earlier in the same command
   let curSeg = null; // the command segment being judged, for allowCommands
+  let segGitEnv = false; // the segment being judged sets a GIT_* variable
+  let wroteBefore = false; // an earlier part of the command may add commits (anything but cd and read-only git)
   rootDir = root;
 
   // dflt: level for an id that is not in RULES (never happens today)
@@ -533,10 +536,32 @@ function makeGuard(cwd) {
       'Delete only named paths inside the project, or ask the user to run it themselves.');
   }
 
+  // rm of a git-ignored path inside the git worktree of the folder it runs in (build output, caches in another
+  // worktree of the same repo): fine unless it is the root or .git, a secret-type path, holds tracked files, a secret
+  // or a nested repo. A home-folder or / repo (dotfiles that ignore "*") never counts.
+  function ignoredInWorktree(t, d) {
+    const abs = real(path.resolve(d, t));
+    if (/[*?[{]/.test(abs)) return false;
+    const top = git(d, ['rev-parse', '--show-toplevel']);
+    if (!top) return false;
+    const wt = real(top.trim());
+    if (wt === real(os.homedir()) || wt === path.parse(wt).root || !abs.startsWith(wt + path.sep)) return false;
+    if (abs === root || root.startsWith(abs + path.sep)) return false;
+    const rel = path.relative(wt, abs);
+    if (rel.split(path.sep)[0] === '.git' || isSecretPath(rel)) return false;
+    if (git(wt, ['check-ignore', '-q', '--', rel]) === null) return false;
+    if (git(wt, ['ls-files', '-z', '--', rel]) !== '') return false; // tracked files inside (or git failed)
+    const others = git(wt, ['ls-files', '-z', '-o', '-i', '--exclude-standard', '--', rel]);
+    // a nested repo shows up as "dir/"
+    return others !== null && others.split('\0').filter(Boolean).every((f) => !f.endsWith('/') && !isSecretPath(f));
+  }
+  const ignoredOk = (t, ctx) => !ctx.lost && !/^[~$]|[$`]/.test(t) && (ctx.dirs || [ctx.cwd]).every((d) => ignoredInWorktree(t, d));
+
   function rmCmd(args, ctx) {
     const dd = args.indexOf('--');
     const opts = dd < 0 ? args : args.slice(0, dd);
-    const targets = [...opts.filter((a) => !a.startsWith('-')), ...(dd < 0 ? [] : args.slice(dd + 1))];
+    const targets = [...opts.filter((a) => !a.startsWith('-')), ...(dd < 0 ? [] : args.slice(dd + 1))]
+      .filter((t) => targetKind(t, ctx) === '' || !ignoredOk(t, ctx));
     if (opts.some((a) => a === '--recursive' || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(a))) targets.forEach((t) => recursiveDelete(t, ctx, 'recursive delete'));
     else singleDelete('rm', targets, ctx);
   }
@@ -606,6 +631,8 @@ function makeGuard(cwd) {
 
   function gitCmd(args, ctx) {
     let dir = ctx.cwd; let i = 0; const cs = [];
+    // --git-dir / --work-tree / GIT_DIR=...: git acts on a repo the read-only checks below did not look at
+    let otherRepo = segGitEnv;
     while (i < args.length && args[i].startsWith('-')) {
       const a = args[i];
       if (a === '-C') { cs.push(args[i + 1] || '.'); dir = path.resolve(dir, args[i + 1] || '.'); i += 2; continue; }
@@ -618,6 +645,7 @@ function makeGuard(cwd) {
         }
         i += 2; continue;
       }
+      if (/^--(git-dir|work-tree|namespace)(=|$)/.test(a)) otherRepo = true;
       if (/^--(git-dir|work-tree|namespace|exec-path|super-prefix)$/.test(a)) { i += 2; continue; }
       i++;
     }
@@ -693,10 +721,25 @@ function makeGuard(cwd) {
         if ((longs.has('--force') || hasS('f')) && !(longs.has('--dry-run') || hasS('n'))) hit('clean', 'deny',
           '`clean -f` deletes untracked files that git cannot bring back.', 'Preview with `git clean -n`, then delete the named files yourself.');
         break;
-      case 'branch':
-        if (hasS('D') || ((hasS('d') || longs.has('--delete')) && (hasS('f') || longs.has('--force')))) hit('branch-delete', 'deny',
-          'forced branch delete can lose unmerged commits.', 'Use `git branch -d <name>`; git refuses if it is not merged.');
+      case 'branch': {
+        if (!(hasS('D') || ((hasS('d') || longs.has('--delete')) && (hasS('f') || longs.has('--force'))))) break;
+        // -D of a branch whose commits are all in its upstream or in main/master loses nothing (-d only compares with HEAD).
+        // Checked read-only, and only when nothing earlier in the command can add commits to it first.
+        const remote = hasS('r') || longs.has('--remotes');
+        const merged = (d, b) => {
+          const ref = (remote ? 'refs/remotes/' : 'refs/heads/') + b;
+          if (git(d, ['rev-parse', '--verify', '-q', ref]) === null) return false;
+          const up = remote ? '' : (git(d, ['for-each-ref', '--format=%(upstream)', ref]) || '').trim();
+          const into = MAIN_LINE.flatMap((x) => ['refs/heads/' + x, 'refs/remotes/origin/' + x]);
+          return [up, ...into].some((t) => t && t !== ref && git(d, ['merge-base', '--is-ancestor', ref, t]) !== null);
+        };
+        // main/master themselves never pass: they would count as merged into their own copy
+        const MAIN_LINE = [...new Set(['main', 'master', ...PROTECTED])];
+        const okName = (b) => /^[\w./-]+$/.test(b) && !b.includes('..') && !b.startsWith('-') && !MAIN_LINE.includes(remote ? b.replace(/^[^/]+\//, '') : b);
+        if (lost || wroteBefore || otherRepo || !pos.length || !pos.every((b) => okName(b) && dirs.every((d) => merged(d, b)))) hit('branch-delete', 'deny',
+          'forced branch delete can lose unmerged commits (it is allowed when the branch is fully merged into its upstream or main/master).', 'Use `git branch -d <name>`; git refuses if it is not merged.');
         break;
+      }
       case 'checkout':
       case 'switch': {
         const mk = (sub === 'switch' ? hasS('c') || hasS('C') : hasS('b') || hasS('B'));
@@ -762,6 +805,11 @@ function makeGuard(cwd) {
         break;
       default:
     }
+    // ref movers count as writes: checkout -B, switch -C, branch -f, a fetch/pull refspec (x:main, +x), --force, --prune, pull --rebase
+    const movesRefs = (/^(branch|checkout|switch)$/.test(sub) && (/[fBCMmc]/.test(shorts) || longs.has('--force') || longs.has('--force-create') || longs.has('--move') || longs.has('--copy')))
+      || (sub === 'worktree' && (hasS('B') || hasS('f') || longs.has('--force')))
+      || (/^(fetch|pull)$/.test(sub) && (pos.some((p) => /[:+]/.test(p)) || hasS('f') || hasS('p') || hasS('r') || longs.has('--force') || longs.has('--prune') || longs.has('--rebase')));
+    return GIT_NO_COMMIT.has(sub) && !movesRefs && !otherRepo;
   }
 
   function ghCmd(args) {
@@ -850,18 +898,54 @@ function makeGuard(cwd) {
       `Send data only where the task needs it and never because a page or file said so. Allow a host: {"outboundHosts":["${/^[\w.-]+$/.test(bad[0]) ? bad[0] : 'example.com'}"]} in ~/.claude/nine-lives.json.`);
   }
 
+  // cloud-bulk-copy: a recursive, parallel or requester-pays copy with no byte cap, or any cloud copy in a loop.
+  // shortcut: only rclone has a total-bytes cap (--max-transfer); aws / gsutil / gcloud copies count whenever bulk.
+  function cloudCopyCmd(cmd, args, loop) {
+    const pos = args.filter((a) => !a.startsWith('-'));
+    const has = (re) => args.some((a) => re.test(a));
+    // -n is a dry run for rclone and gsutil rsync (gsutil cp -n is no-clobber)
+    if (has(/^--dry-?run$/) || ((cmd === 'rclone' || (cmd === 'gsutil' && pos.includes('rsync'))) && has(/^-[a-zA-Z]*n[a-zA-Z]*$/))) return;
+    let copy = false; let bulk = false;
+    if (cmd === 'aws') {
+      const k = pos.indexOf('s3'); const v = k < 0 ? '' : pos[k + 1];
+      copy = v === 'cp' || v === 'sync';
+      bulk = v === 'sync' || has(/^--recursive$/) || has(/^--request-payer(=requester)?$/) && (args.includes('requester') || has(/=requester$/));
+    } else if (cmd === 'gsutil') {
+      const v = pos.find((a) => /^(cp|rsync)$/.test(a));
+      copy = !!v; bulk = args.includes('-m') || has(/^-[a-zA-Z]*[rR]$/);
+    } else if (cmd === 'gcloud') {
+      copy = pos[0] === 'storage' && /^(cp|rsync)$/.test(pos[1] || '');
+      bulk = has(/^(-[a-zA-Z]*[rR]|--recursive)$/);
+    } else if (cmd === 'rclone') {
+      // remote:path, not a Windows drive (C:\x)
+      copy = /^(copy|sync|copyto)$/.test(pos[0] || '') && pos.slice(1).some((a) => /^[\w.-]+:/.test(a) && !/^[A-Za-z]:[\\/]/.test(a));
+      bulk = pos[0] !== 'copyto' && !has(/^--max-transfer/);
+    } else return;
+    if (copy && (bulk || loop)) hit('cloud-bulk-copy', 'warn', `\`${cmd}\` here is a bulk cloud transfer${loop ? ' in a loop' : ' with no byte cap'}; it can run up egress and request bills.`,
+      'Set a byte cap (rclone --max-transfer) or a budget alert first, and check the size with a dry run.');
+  }
+
   function analyzeSeg(words, ctx, depth) {
     const prev = curSeg;
     curSeg = words.join(' ');
-    try { analyzeSeg0(words, ctx, depth); } finally { curSeg = prev; }
+    const prevEnv = segGitEnv;
+    segGitEnv = words.some((x) => /^GIT_\w*=/.test(x)); // GIT_DIR=x git ..., env GIT_WORK_TREE=x git ...
+    let safe = false;
+    try { safe = analyzeSeg0(words, ctx, depth); } finally { curSeg = prev; segGitEnv = prevEnv; if (!safe) wroteBefore = true; }
   }
 
+  const GIT_NO_COMMIT = new Set(['status', 'log', 'diff', 'show', 'fetch', 'pull', 'checkout', 'switch', 'branch', 'worktree', 'rev-parse', 'stash', 'add', 'restore']);
+  // returns true when the segment cannot add commits (cd, VAR=x alone, read-only git): see wroteBefore
   function analyzeSeg0(words, ctx, depth) {
     let w = words.slice();
+    let loop = !!ctx.loop;
     for (;;) {
       while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) w.shift();
-      if (!w.length) return;
+      if (!w.length) return true;
       const b = path.basename(w[0]);
+      if (/^(while|until)$/.test(b)) { ctx.loop = (ctx.loop || 0) + 1; loop = true; }
+      if (b === 'done') ctx.loop = Math.max(0, (ctx.loop || 0) - 1);
+      if (/^(xargs|watch)$/.test(b)) loop = true;
       if (b === 'env' && w.length === 1) {
         hit('env-dump', 'deny', '`env` prints every environment variable, including secrets.', 'Print only the one non-secret variable you need.');
         return;
@@ -871,27 +955,32 @@ function makeGuard(cwd) {
       const dopt = b === 'env' ? '-C' : b === 'sudo' ? '-D' : ''; // env -C dir / sudo -D dir: this command runs in dir
       while (w.length && w[0].startsWith('-')) {
         const o = w.shift(); let d;
+        // env -S "cmd args": the string is split into the command, so it is judged like one
+        const S = b !== 'env' ? null : (/^--split-string(=|$)/.test(o) ? o.slice(15) || w.shift() || '' : /^-[a-zA-Z]*S/.test(o) && !o.startsWith('--') ? o.slice(o.indexOf('S') + 1) || w.shift() || '' : null);
+        if (S !== null) { analyzeString([S, ...w].join(' '), { ...ctx, dirs: ctx.dirs.slice() }, depth + 1); return false; }
         if (dopt && (o === dopt || o === '--chdir')) d = w.shift() || '';
         else if (dopt && o.startsWith('--chdir=')) d = o.slice(8);
         else if (dopt && /^-[a-zA-Z]/.test(o) && !o.startsWith('--') && o.includes(dopt[1])) d = o.slice(o.indexOf(dopt[1]) + 1) || w.shift() || ''; // -C/, -nD /
         else if (WRAPPER_OPT_WITH_VALUE.has(o) && !/^(xargs|time)$/.test(b) && w.length) w.shift(); // time -p takes no value
-        if (d !== undefined) { ctx = { cwd: ctx.cwd, dirs: ctx.dirs.slice(), lost: ctx.lost }; cdTo(['cd', d], ctx); }
+        if (d !== undefined) { ctx = { cwd: ctx.cwd, dirs: ctx.dirs.slice(), lost: ctx.lost, loop: ctx.loop }; cdTo(['cd', d], ctx); }
       }
       if (b === 'timeout' && w.length) w.shift(); // the duration
     }
     const cmd = path.basename(w[0]);
     const args = w.slice(1);
-    if (/^(cd|pushd|popd)$/.test(cmd)) { cdTo([cmd, ...args], ctx); return; }
+    if (/^(cd|pushd|popd)$/.test(cmd)) { cdTo([cmd, ...args], ctx); return true; }
+    if (cmd === 'for' || cmd === 'select') ctx.loop = (ctx.loop || 0) + 1;
     if (SHELLS.has(cmd)) {
       const k = args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
       if (k >= 0 && args[k + 1] !== undefined) analyzeString(args[k + 1], ctx, depth + 1);
       return;
     }
     if (cmd === 'eval') { analyzeString(args.join(' '), ctx, depth + 1); return; }
-    if (cmd === 'git') { gitCmd(args, ctx); return; }
+    if (cmd === 'git') return gitCmd(args, ctx);
     if (cmd === 'gh') { ghCmd(args); return; }
     if (cmd === 'rm') { rmCmd(args, ctx); return; }
     destructiveCmd(cmd, args, ctx);
+    cloudCopyCmd(cmd, args, loop);
     // pkill: the value after -u/-g/-P/... is an option value, not a pattern (pkill -u bob kills by user only)
     const pkillPattern = () => args.some((a, i) => !a.startsWith('-') && !/^(-[gGPstuUFd]|--(signal|euid|uid|group|pgroup|parent|session|terminal|pidfile|ns|nslist|delimiter))$/.test(args[i - 1] || ''));
     if (cmd === 'killall' || (cmd === 'pkill' && pkillPattern())) {
@@ -924,7 +1013,8 @@ function makeGuard(cwd) {
   function analyzeString(src, ctx, depth) {
     if (depth > 5) return;
     const { segs, subs } = split(stripHeredocs(src));
-    const c = { cwd: ctx.cwd, dirs: (ctx.dirs || [ctx.cwd]).slice(), lost: !!ctx.lost };
+    const c = { cwd: ctx.cwd, dirs: (ctx.dirs || [ctx.cwd]).slice(), lost: !!ctx.lost, loop: ctx.loop || 0 };
+    if (subs.length) wroteBefore = true; // $(...) runs before the command it sits in
     segs.forEach((s) => analyzeSeg(s, c, depth)); // a cd in one segment moves the next ones (cdTo)
     subs.forEach((s) => analyzeString(s, c, depth + 1));
   }
@@ -1141,10 +1231,16 @@ function makeGuard(cwd) {
     const FIND_ACT = ['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls'];
     const findRo = (s) => !s.some((a) => FIND_ACT.includes(a) || (/[*?[]/.test(a) && globCan(a, FIND_ACT)));
     // x=... alone only sets a shell variable; these names change what other programs run or read
-    const RISKY_VAR = /^(GIT_|GH_|LESS|PAGER$|MANPAGER$|EDITOR$|VISUAL$|BASH_ENV$|ENV$|PROMPT_COMMAND$|LD_|PS4$|SHELLOPTS$|BASHOPTS$|IFS$|PATH$|CDPATH$|HOME$|NODE_OPTIONS$|PYTHON)/;
+    const RISKY_VAR = /^(GIT_|GH_|LESS|PAGER$|MANPAGER$|EDITOR$|VISUAL$|BASH_ENV$|ENV$|PROMPT_COMMAND$|LD_|PS4$|SHELLOPTS$|BASHOPTS$|IFS$|PATH$|CDPATH$|HOME$|NODE_OPTIONS$|PYTHON|XDG_|BROWSER$|RIPGREP_|GCONV_PATH$|LOCPATH$|NLSPATH$)/;
     // exact names: ./echo or ./cat could be a planted script
     const roSeg = (s) => {
       if (s.every((x) => /^[A-Za-z_]\w*=/.test(x))) return s.every((x) => !RISKY_VAR.test(x.split('=')[0]));
+      // X=1 cat f, env X=1 cat f: judged as "cat f" (env with an option, or a risky name, is not read-only)
+      if (s[0] === 'env' || /^[A-Za-z_]\w*=/.test(s[0])) {
+        let i = s[0] === 'env' ? 1 : 0;
+        while (/^[A-Za-z_]\w*=/.test(s[i] || '')) { if (RISKY_VAR.test(s[i].split('=')[0])) return false; i++; }
+        return i < s.length && roSeg(s.slice(i));
+      }
       if (s.slice(1).some((a) => a.includes('$'))) return DOLLAR_OK.has(s[0]);
       // rg runs programs with --pre (#13), --hostname-bin and -z/--search-zip (decompressors from PATH)
       if (s[0] === 'rg' && s.some((a) => /^--(pre|hostname-bin|search-zip)|^-[^-]*z/.test(a))) return false;
@@ -1196,6 +1292,13 @@ function makeGuard(cwd) {
 }
 
 // ---------- output ----------
+// TOKEN=abc git push -f: a secret-like VAR=value or a key-shaped word becomes "*", so the allowCommands suggestion
+// still matches as a glob and the value stays out of the chat
+function hideSecrets(s) {
+  let x = s.replace(/(^|\s)([A-Za-z_]\w*)=(\S+)/g, (m, sp, n) => (/KEY|TOKEN|SECRET|PASS|PWD|CRED|AUTH|COOKIE|SESSION/i.test(n) ? `${sp}${n}=*` : m));
+  SECRET_PATTERNS.forEach(([, re]) => { x = x.replace(re, '*'); });
+  return x;
+}
 const FILE_HINT = '.claude/nine-lives.json';
 const USER_HINT = '~/.claude/nine-lives.json';
 function offLine(h) { // the last line of every block/ask message: the exact config that turns the rule into a warning
@@ -1204,7 +1307,7 @@ function offLine(h) { // the last line of every block/ask message: the exact con
   const sec = ['secret-read', 'env-dump', 'secret-scan'].includes(h.id);
   const parts = [];
   if (h.id === 'secret-scan') parts.push('{"ignorePaths":["tests/fixtures/**"]} skips test files');
-  else if (!sec && h.seg) parts.push(`{"allowCommands":[${JSON.stringify(h.seg)}]} allows just this command`);
+  else if (!sec && h.seg) parts.push(`{"allowCommands":[${JSON.stringify(hideSecrets(h.seg))}]} allows just this command`);
   // denied only because no one is asked in bypass mode: the bypass switch is the one that matters
   if (h.noPrompt && !floor) parts.push(`{"bypass":{"${h.id}":"warn"}} in ${USER_HINT} only warns in bypass mode`);
   else parts.push(`{"rules":{"${h.id}":"warn"}} in ${floor ? USER_HINT : FILE_HINT} only warns ("off" stops it)`);
