@@ -418,6 +418,7 @@ function makeGuard(cwd) {
   extraSecret = cfg.secretFiles; ignoreScan = cfg.ignorePaths;
   const branches = {}; // branch changes made earlier in the same command
   let curSeg = null; // the command segment being judged, for allowCommands
+  let segGitEnv = false; // the segment being judged sets a GIT_* variable
   let wroteBefore = false; // an earlier part of the command may add commits (anything but cd and read-only git)
   rootDir = root;
 
@@ -612,6 +613,8 @@ function makeGuard(cwd) {
 
   function gitCmd(args, ctx) {
     let dir = ctx.cwd; let i = 0; const cs = [];
+    // --git-dir / --work-tree / GIT_DIR=...: git acts on a repo the read-only checks below did not look at
+    let otherRepo = segGitEnv;
     while (i < args.length && args[i].startsWith('-')) {
       const a = args[i];
       if (a === '-C') { cs.push(args[i + 1] || '.'); dir = path.resolve(dir, args[i + 1] || '.'); i += 2; continue; }
@@ -624,6 +627,7 @@ function makeGuard(cwd) {
         }
         i += 2; continue;
       }
+      if (/^--(git-dir|work-tree|namespace)(=|$)/.test(a)) otherRepo = true;
       if (/^--(git-dir|work-tree|namespace|exec-path|super-prefix)$/.test(a)) { i += 2; continue; }
       i++;
     }
@@ -714,7 +718,7 @@ function makeGuard(cwd) {
         // main/master themselves never pass: they would count as merged into their own copy
         const MAIN_LINE = [...new Set(['main', 'master', ...PROTECTED])];
         const okName = (b) => /^[\w./-]+$/.test(b) && !b.includes('..') && !b.startsWith('-') && !MAIN_LINE.includes(remote ? b.replace(/^[^/]+\//, '') : b);
-        if (lost || wroteBefore || !pos.length || !pos.every((b) => okName(b) && dirs.every((d) => merged(d, b)))) hit('branch-delete', 'deny',
+        if (lost || wroteBefore || otherRepo || !pos.length || !pos.every((b) => okName(b) && dirs.every((d) => merged(d, b)))) hit('branch-delete', 'deny',
           'forced branch delete can lose unmerged commits (it is allowed when the branch is fully merged into its upstream or main/master).', 'Use `git branch -d <name>`; git refuses if it is not merged.');
         break;
       }
@@ -784,9 +788,10 @@ function makeGuard(cwd) {
       default:
     }
     // ref movers count as writes: checkout -B, switch -C, branch -f, a fetch/pull refspec (x:main, +x), --force, --prune, pull --rebase
-    const movesRefs = (/^(branch|checkout|switch)$/.test(sub) && (hasS('f') || hasS('B') || hasS('C') || longs.has('--force')))
+    const movesRefs = (/^(branch|checkout|switch)$/.test(sub) && (/[fBCMmc]/.test(shorts) || longs.has('--force') || longs.has('--force-create') || longs.has('--move') || longs.has('--copy')))
+      || (sub === 'worktree' && (hasS('B') || hasS('f') || longs.has('--force')))
       || (/^(fetch|pull)$/.test(sub) && (pos.some((p) => /[:+]/.test(p)) || hasS('f') || hasS('p') || hasS('r') || longs.has('--force') || longs.has('--prune') || longs.has('--rebase')));
-    return GIT_NO_COMMIT.has(sub) && !movesRefs;
+    return GIT_NO_COMMIT.has(sub) && !movesRefs && !otherRepo;
   }
 
   function ghCmd(args) {
@@ -905,8 +910,10 @@ function makeGuard(cwd) {
   function analyzeSeg(words, ctx, depth) {
     const prev = curSeg;
     curSeg = words.join(' ');
+    const prevEnv = segGitEnv;
+    segGitEnv = words.some((x) => /^GIT_\w*=/.test(x)); // GIT_DIR=x git ..., env GIT_WORK_TREE=x git ...
     let safe = false;
-    try { safe = analyzeSeg0(words, ctx, depth); } finally { curSeg = prev; if (!safe) wroteBefore = true; }
+    try { safe = analyzeSeg0(words, ctx, depth); } finally { curSeg = prev; segGitEnv = prevEnv; if (!safe) wroteBefore = true; }
   }
 
   const GIT_NO_COMMIT = new Set(['status', 'log', 'diff', 'show', 'fetch', 'pull', 'checkout', 'switch', 'branch', 'worktree', 'rev-parse', 'stash', 'add', 'restore']);

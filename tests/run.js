@@ -1070,7 +1070,7 @@ const BARE = path.join(tmp, 'bd-remote.git');
 cp.execFileSync('git', ['init', '-q', '--bare', BARE], { env, stdio: 'ignore' });
 g(BD, 'remote', 'add', 'origin', BARE);
 const commitIn = (dir, f) => { fs.writeFileSync(path.join(dir, f), f + '\n'); g(dir, 'add', f); g(dir, 'commit', '-q', '-m', f); };
-g(BD, 'branch', 'at-main');
+g(BD, 'branch', 'at-main'); g(BD, 'push', '-q', 'origin', 'at-main');
 g(BD, 'switch', '-q', '-c', 'unmerged'); commitIn(BD, 'u.txt');
 g(BD, 'switch', '-q', '-c', 'pushed', 'main'); commitIn(BD, 'p.txt'); g(BD, 'push', '-q', '-u', 'origin', 'pushed');
 g(BD, 'switch', '-q', '-c', 'om', 'main'); commitIn(BD, 'o.txt'); g(BD, 'push', '-q', 'origin', 'om:main');
@@ -1079,7 +1079,7 @@ g(BD, 'switch', '-q', 'main');
 const bd = (cmd) => run('bash', { tool_name: 'Bash', tool_input: { command: cmd } }, BD);
 ['git branch -D at-main', 'git branch -D pushed', 'git branch -D om', 'git branch -D at-main pushed om', 'git branch -d -f pushed', 'git branch --delete --force pushed',
   'git checkout -q main && git branch -D pushed', 'git fetch -q && git pull --ff-only -q && git branch -D pushed', `git worktree prune; git -C ${BD} branch -D pushed`,
-  `cd ${BD} && git branch -D om`].forEach((cmd) => { const r = bd(cmd); check(`branch-delete merged allowed: ${cmd}`, r.d === 'allow', `${r.d} ${r.reason.slice(0, 100)}`); });
+  `cd ${BD} && git branch -D om`, 'git branch -D -r origin/at-main'].forEach((cmd) => { const r = bd(cmd); check(`branch-delete merged allowed: ${cmd}`, r.d === 'allow', `${r.d} ${r.reason.slice(0, 100)}`); });
 ['git branch -D unmerged', 'git branch -D pushed unmerged', 'git branch -D ahead', 'git branch -D nope', 'git branch -d -f unmerged', 'git branch -D ../x', 'git branch -D',
   'git commit -q -m x && git branch -D pushed', 'git merge -q unmerged; git branch -D pushed', 'make && git branch -D pushed', 'git branch -D $(echo pushed)',
   'cd "$D" && git branch -D pushed', 'git cherry-pick unmerged && git branch -D om', 'bash -c "git commit -m x; git branch -D pushed"',
@@ -1087,7 +1087,11 @@ const bd = (cmd) => run('bash', { tool_name: 'Bash', tool_input: { command: cmd 
   'git branch -D main', 'git branch -d -f main', 'git branch -D --force master', 'git branch -D -r origin/main',
   'git checkout -B main HEAD~1; git branch -D at-main', 'git switch -C main HEAD~1; git branch -D om', 'git branch -f main HEAD~1; git branch -D at-main',
   'git fetch -f . HEAD~1:refs/heads/main; git branch -D at-main', 'git fetch --prune && git branch -D pushed', 'git pull --rebase && git branch -D pushed',
-  'git remote remove origin; git branch -D om'].forEach((cmd) => {
+  'git remote remove origin; git branch -D om', 'git branch -D -r origin/pushed',
+  // second review: another repo named inline, -M / --force-create / worktree add -B before the delete
+  `GIT_DIR=${path.join(R.feat, '.git')} git branch -D om`, `env GIT_WORK_TREE=${R.feat} git branch -D om`, `git --git-dir=${path.join(R.feat, '.git')} branch -D om`,
+  `git --git-dir ${path.join(R.feat, '.git')} branch -D om`, 'git branch -M om main; git branch -D at-main', 'git branch -m om x; git branch -D at-main',
+  'git switch --force-create main HEAD~1; git branch -D om', `git worktree add -B main ${path.join(tmp, 'wtx')} HEAD~1; git branch -D om`].forEach((cmd) => {
   const r = bd(cmd); check(`branch-delete unmerged/unsure still blocked: ${cmd}`, r.d === 'deny' && r.reason.includes('[branch-delete]'), `${r.d} ${r.reason.slice(0, 80)}`);
 });
 
