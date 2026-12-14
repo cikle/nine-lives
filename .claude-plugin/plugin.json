@@ -1,10 +1,10 @@
 {
   "name": "nine-lives",
-  "version": "0.4.4",
-  "description": "Safe defaults for Claude Code sessions that commit and push: a git/secrets workflow skill plus hooks that enforce it.",
+  "version": "0.4.5",
+  "description": "Stops Claude Code from force-pushing, leaking secrets and running destructive deletes, and tells it the safe way instead. Every rule adjustable; zero dependencies.",
   "author": { "name": "cikle" },
   "homepage": "https://github.com/cikle/nine-lives",
   "repository": "https://github.com/cikle/nine-lives",
   "license": "MIT",
-  "keywords": ["git", "safety", "hooks", "secrets", "guardrails"]
+  "keywords": ["claude-code", "hooks", "guardrails", "git-safety", "secrets", "force-push", "agent-safety", "pre-tool-use", "permissions", "git", "safety"]
 }
