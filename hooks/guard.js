@@ -708,10 +708,12 @@ function makeGuard(cwd) {
           const ref = (remote ? 'refs/remotes/' : 'refs/heads/') + b;
           if (git(d, ['rev-parse', '--verify', '-q', ref]) === null) return false;
           const up = remote ? '' : (git(d, ['for-each-ref', '--format=%(upstream)', ref]) || '').trim();
-          const into = [...new Set(['main', 'master', ...PROTECTED])].flatMap((x) => ['refs/heads/' + x, 'refs/remotes/origin/' + x]);
-          return [up, ...into].some((t) => t && git(d, ['merge-base', '--is-ancestor', ref, t]) !== null);
+          const into = MAIN_LINE.flatMap((x) => ['refs/heads/' + x, 'refs/remotes/origin/' + x]);
+          return [up, ...into].some((t) => t && t !== ref && git(d, ['merge-base', '--is-ancestor', ref, t]) !== null);
         };
-        const okName = (b) => /^[\w./-]+$/.test(b) && !b.includes('..') && !b.startsWith('-');
+        // main/master themselves never pass: they would count as merged into their own copy
+        const MAIN_LINE = [...new Set(['main', 'master', ...PROTECTED])];
+        const okName = (b) => /^[\w./-]+$/.test(b) && !b.includes('..') && !b.startsWith('-') && !MAIN_LINE.includes(remote ? b.replace(/^[^/]+\//, '') : b);
         if (lost || wroteBefore || !pos.length || !pos.every((b) => okName(b) && dirs.every((d) => merged(d, b)))) hit('branch-delete', 'deny',
           'forced branch delete can lose unmerged commits (it is allowed when the branch is fully merged into its upstream or main/master).', 'Use `git branch -d <name>`; git refuses if it is not merged.');
         break;
@@ -781,7 +783,10 @@ function makeGuard(cwd) {
         break;
       default:
     }
-    return GIT_NO_COMMIT.has(sub);
+    // ref movers count as writes: checkout -B, switch -C, branch -f, a fetch/pull refspec (x:main, +x), --force, --prune, pull --rebase
+    const movesRefs = (/^(branch|checkout|switch)$/.test(sub) && (hasS('f') || hasS('B') || hasS('C') || longs.has('--force')))
+      || (/^(fetch|pull)$/.test(sub) && (pos.some((p) => /[:+]/.test(p)) || hasS('f') || hasS('p') || hasS('r') || longs.has('--force') || longs.has('--prune') || longs.has('--rebase')));
+    return GIT_NO_COMMIT.has(sub) && !movesRefs;
   }
 
   function ghCmd(args) {
@@ -875,7 +880,8 @@ function makeGuard(cwd) {
   function cloudCopyCmd(cmd, args, loop) {
     const pos = args.filter((a) => !a.startsWith('-'));
     const has = (re) => args.some((a) => re.test(a));
-    if (has(/^--dry-?run$/)) return;
+    // -n is a dry run for rclone and gsutil rsync (gsutil cp -n is no-clobber)
+    if (has(/^--dry-?run$/) || ((cmd === 'rclone' || (cmd === 'gsutil' && pos.includes('rsync'))) && has(/^-[a-zA-Z]*n[a-zA-Z]*$/))) return;
     let copy = false; let bulk = false;
     if (cmd === 'aws') {
       const k = pos.indexOf('s3'); const v = k < 0 ? '' : pos[k + 1];
@@ -903,7 +909,7 @@ function makeGuard(cwd) {
     try { safe = analyzeSeg0(words, ctx, depth); } finally { curSeg = prev; if (!safe) wroteBefore = true; }
   }
 
-  const GIT_NO_COMMIT = new Set(['status', 'log', 'diff', 'show', 'fetch', 'pull', 'checkout', 'switch', 'branch', 'worktree', 'rev-parse', 'remote', 'stash', 'add', 'restore']);
+  const GIT_NO_COMMIT = new Set(['status', 'log', 'diff', 'show', 'fetch', 'pull', 'checkout', 'switch', 'branch', 'worktree', 'rev-parse', 'stash', 'add', 'restore']);
   // returns true when the segment cannot add commits (cd, VAR=x alone, read-only git): see wroteBefore
   function analyzeSeg0(words, ctx, depth) {
     let w = words.slice();

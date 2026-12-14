@@ -1082,7 +1082,12 @@ const bd = (cmd) => run('bash', { tool_name: 'Bash', tool_input: { command: cmd 
   `cd ${BD} && git branch -D om`].forEach((cmd) => { const r = bd(cmd); check(`branch-delete merged allowed: ${cmd}`, r.d === 'allow', `${r.d} ${r.reason.slice(0, 100)}`); });
 ['git branch -D unmerged', 'git branch -D pushed unmerged', 'git branch -D ahead', 'git branch -D nope', 'git branch -d -f unmerged', 'git branch -D ../x', 'git branch -D',
   'git commit -q -m x && git branch -D pushed', 'git merge -q unmerged; git branch -D pushed', 'make && git branch -D pushed', 'git branch -D $(echo pushed)',
-  'cd "$D" && git branch -D pushed', 'git cherry-pick unmerged && git branch -D om', 'bash -c "git commit -m x; git branch -D pushed"'].forEach((cmd) => {
+  'cd "$D" && git branch -D pushed', 'git cherry-pick unmerged && git branch -D om', 'bash -c "git commit -m x; git branch -D pushed"',
+  // review: main/master never pass (merged into their own copy), and ref movers before the delete count as writes
+  'git branch -D main', 'git branch -d -f main', 'git branch -D --force master', 'git branch -D -r origin/main',
+  'git checkout -B main HEAD~1; git branch -D at-main', 'git switch -C main HEAD~1; git branch -D om', 'git branch -f main HEAD~1; git branch -D at-main',
+  'git fetch -f . HEAD~1:refs/heads/main; git branch -D at-main', 'git fetch --prune && git branch -D pushed', 'git pull --rebase && git branch -D pushed',
+  'git remote remove origin; git branch -D om'].forEach((cmd) => {
   const r = bd(cmd); check(`branch-delete unmerged/unsure still blocked: ${cmd}`, r.d === 'deny' && r.reason.includes('[branch-delete]'), `${r.d} ${r.reason.slice(0, 80)}`);
 });
 
@@ -1130,7 +1135,7 @@ const cw = (cmd, x) => { const r = c(cmd, 'feat', x); return r.d === 'allow' && 
   'rclone sync ./x gdrive:backup', 'for f in a b; do aws s3 cp $f s3://b/; done', 'while read f; do gsutil cp "$f" gs://b/; done < list', 'cat list | xargs -n1 -I{} aws s3 cp {} s3://b/',
   'for k in a b; do rclone copy --max-transfer 1G r:$k .; done', 'sudo aws s3 sync . s3://b'].forEach((cmd) => check(`cloud-bulk-copy warns: ${cmd}`, cw(cmd) === 'warn', cw(cmd)));
 ['aws s3 cp f s3://b/f', 'aws s3 ls s3://b --recursive', 'aws s3 sync . s3://b --dryrun', 'gsutil cp f gs://b/', 'gcloud storage ls -r gs://b', 'rclone copy --max-transfer 10G s3:b/x ./x',
-  'rclone copy ./a ./b', 'rclone ls s3:b', 'rclone copyto r:a/b.txt b.txt', 'for f in a b; do echo $f; done; aws s3 cp f s3://b/f', 'rclone sync --dry-run ./x r:y']
+  'rclone copy ./a ./b', 'rclone ls s3:b', 'rclone copyto r:a/b.txt b.txt', 'for f in a b; do echo $f; done; aws s3 cp f s3://b/f', 'rclone sync --dry-run ./x r:y', 'rclone sync -n ./x r:y', 'gsutil -m rsync -n -r gs://b d']
   .forEach((cmd) => check(`cloud-bulk-copy silent: ${cmd}`, cw(cmd) === 'allow', cw(cmd)));
 check('cloud-bulk-copy warns in strict and relaxed too', cw('aws s3 sync . s3://b', PRE('strict')) === 'warn' && cw('aws s3 sync . s3://b', PRE('relaxed')) === 'warn');
 put(CFG, { rules: { 'cloud-bulk-copy': 'ask' } });
